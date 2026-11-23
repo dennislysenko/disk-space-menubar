@@ -13,6 +13,8 @@ The icon changes color and shape based on how much space you have left:
 
 It's always there, it refreshes every 60 seconds, and it stays out of your way until it has something worth saying. Click to see the full breakdown.
 
+The menu also lists what you can reclaim (DerivedData, Xcode archives, stray build folders, idle simulators and their leftovers, stale worktrees, big caches, temp & swap, Trash). Tick as many rows as you like (the menu stays open) and use **Move N selected to Trash…** to clean them up in one go; the magnifying glass reveals an item in Finder.
+
 ## Install
 
 Requires **macOS 12+** and **Python 3**.

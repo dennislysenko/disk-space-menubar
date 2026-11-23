@@ -8,8 +8,10 @@ import time
 import rumps
 from AppKit import (
     NSBundle, NSImage, NSImageSymbolConfiguration, NSColor,
+    NSButton, NSButtonTypeSwitch, NSFont, NSView, NSMakeRect,
 )
-from Foundation import NSURL, NSFileManager
+from Foundation import NSURL, NSFileManager, NSObject
+import objc
 
 import watchers
 
@@ -153,6 +155,79 @@ def remove_item(item):
     return move_to_trash(item.path)
 
 
+# --- multi-select rows -------------------------------------------------------
+# A normal menu item closes the menu when clicked, so removable items are drawn
+# as checkbox rows (a custom view): ticking one keeps the menu open, and the
+# section's "Move N selected…" item acts on everything ticked.
+
+ROW_HEIGHT = 22
+ROW_LEFT_PAD = 14
+ROW_RIGHT_PAD = 14
+
+
+class _RowTarget(NSObject):
+    """Receives checkbox / reveal clicks from the custom menu rows."""
+
+    def initWithApp_(self, app):
+        self = objc.super(_RowTarget, self).init()
+        if self is not None:
+            self.app = app
+        return self
+
+    def toggle_(self, sender):
+        self.app._on_toggle(sender)
+
+    def reveal_(self, sender):
+        self.app._on_reveal(sender)
+
+
+class _MenuDelegate(NSObject):
+    """Re-enables section rows each time the menu opens. After the sections gained
+    checkbox rows, one launch showed every submenu row greyed out and unopenable;
+    setting a delegate cleared it, so it stays as a guard."""
+
+    def menuWillOpen_(self, menu):
+        for i in range(menu.numberOfItems()):
+            item = menu.itemAtIndex_(i)
+            if item.submenu() is not None and item.submenu().numberOfItems():
+                item.setEnabled_(True)
+
+
+def make_check_row(label, checked, target):
+    """An NSView with a checkbox titled `label` and a small reveal button on the right."""
+    font = NSFont.menuFontOfSize_(0)
+    box = NSButton.alloc().initWithFrame_(NSMakeRect(0, 0, 10, ROW_HEIGHT))
+    box.setButtonType_(NSButtonTypeSwitch)
+    box.setTitle_(label)
+    box.setFont_(font)
+    box.setState_(1 if checked else 0)
+    box.setTarget_(target)
+    box.setAction_("toggle:")
+    box.sizeToFit()
+    box_w = box.frame().size.width
+
+    reveal = NSButton.alloc().initWithFrame_(NSMakeRect(0, 0, 22, ROW_HEIGHT))
+    reveal.setBordered_(False)
+    image = NSImage.imageWithSystemSymbolName_accessibilityDescription_("magnifyingglass", "Reveal in Finder")
+    if image is not None:
+        reveal.setImage_(image)
+    else:
+        reveal.setTitle_("↗")
+    reveal.setToolTip_("Reveal in Finder")
+    reveal.setTarget_(target)
+    reveal.setAction_("reveal:")
+
+    width = ROW_LEFT_PAD + box_w + 12 + 22 + ROW_RIGHT_PAD
+    view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, width, ROW_HEIGHT))
+    box.setFrameOrigin_((ROW_LEFT_PAD, (ROW_HEIGHT - box.frame().size.height) / 2))
+    reveal.setFrame_(NSMakeRect(width - ROW_RIGHT_PAD - 22, 0, 22, ROW_HEIGHT))
+    reveal.setAutoresizingMask_(1)  # NSViewMinXMargin: stay pinned right when the menu is wider
+    view.setAutoresizingMask_(2)    # NSViewWidthSizable
+    view.addSubview_(box)
+    view.addSubview_(reveal)
+    return view, box, reveal
+
+
 # (section title, Report attribute, confirm button) in menu order
 SECTIONS = [
     ("DerivedData", 'derived_data', "Move to Trash"),
@@ -177,6 +252,10 @@ class DiskSpaceApp(rumps.App):
         self._report = None
         self._pending_report = None
         self._scanning = False
+        self._selected = {}          # section attr -> {path: Item} ticked in the menu
+        self._row_controls = []      # button tag -> (attr, Item)
+        self._selected_items = {}    # section attr -> its "Move N selected…" MenuItem
+        self._row_target = _RowTarget.alloc().initWithApp_(self)
         super().__init__(self._compose_title(), quit_button=None)
         self._total_item = rumps.MenuItem("")
         self._used_item = rumps.MenuItem("")
@@ -260,7 +339,9 @@ class DiskSpaceApp(rumps.App):
 
     def _render_report(self):
         report = self._report
-        for title, attr, _ in SECTIONS:
+        self._row_controls = []
+        self._selected_items = {}
+        for title, attr, verb in SECTIONS:
             items = getattr(report, attr)
             section = self._section_items[attr]
             if len(section):  # rumps' clear() crashes if no submenu exists yet
@@ -274,6 +355,10 @@ class DiskSpaceApp(rumps.App):
                                       f" ({fmt_size(sum(i.size for i in flagged))})")
             else:
                 section.title = f"{title}: {len(items)} · {fmt_size(sum(i.size for i in items))}"
+            # Keep ticks across rescans for items that are still there
+            still_there = {i.path: i for i in items if i.removable}
+            selected = {p: still_there[p] for p in self._selected.get(attr, {}) if p in still_there}
+            self._selected[attr] = selected
             for item in items:
                 label = f"{item.label} · {fmt_size(item.size)}"
                 if item.note:
@@ -281,9 +366,23 @@ class DiskSpaceApp(rumps.App):
                 menu_item = rumps.MenuItem(label, callback=self._on_item)
                 menu_item.cleanup_item = item
                 section.add(menu_item)
+                if item.removable:
+                    view, box, reveal = make_check_row(label, item.path in selected, self._row_target)
+                    menu_item._menuitem.setView_(view)
+                    # PyObjC wrappers aren't stable, so match clicks by tag
+                    box.setTag_(len(self._row_controls))
+                    reveal.setTag_(len(self._row_controls))
+                    self._row_controls.append((attr, item))
+            if any(i.removable for i in items):
+                section.add(None)
+                sel_item = rumps.MenuItem("")
+                sel_item.section_attr = attr
+                self._selected_items[attr] = sel_item
+                section.add(sel_item)
+                section._menuitem.submenu().setAutoenablesItems_(False)
+                self._refresh_selected_item(attr)
             removable = [i for i in flagged if i.removable]
             if len(removable) > 1 and attr != 'caches':
-                section.add(None)
                 word = LIST_ALL_SECTIONS.get(attr, "all")
                 all_item = rumps.MenuItem(f"Clean up {word} {len(removable)}…", callback=self._on_section)
                 all_item.section_attr = attr
@@ -347,17 +446,66 @@ class DiskSpaceApp(rumps.App):
             rumps.alert(title=f"Couldn't clean up {item.label}", message=err or "Unknown error")
         self._start_scan()
 
+    # --- multi-select ---
+
+    def _row_for(self, sender):
+        tag = sender.tag()
+        return self._row_controls[tag] if 0 <= tag < len(self._row_controls) else (None, None)
+
+    def _on_toggle(self, sender):
+        attr, item = self._row_for(sender)
+        if item is None:
+            return
+        chosen = self._selected.setdefault(attr, {})
+        if sender.state():
+            chosen[item.path] = item
+        else:
+            chosen.pop(item.path, None)
+        self._refresh_selected_item(attr)
+
+    def _on_reveal(self, sender):
+        _, item = self._row_for(sender)
+        if item is not None:
+            subprocess.run(['open', '-R', item.path])
+
+    def _refresh_selected_item(self, attr):
+        sel_item = self._selected_items.get(attr)
+        if sel_item is None:
+            return
+        chosen = list(self._selected.get(attr, {}).values())
+        verb = next(v for _, a, v in SECTIONS if a == attr)
+        # macOS only re-validates menu items when the menu opens, so the section's
+        # submenu has auto-enabling off and this item is enabled by hand, live.
+        sel_item.set_callback(self._on_selected)
+        if chosen:
+            sel_item.title = f"{verb} {len(chosen)} selected ({fmt_size(sum(i.size for i in chosen))})…"
+        else:
+            sel_item.title = f"Tick items above to {verb.lower()} several at once"
+        sel_item._menuitem.setEnabled_(bool(chosen))
+
+    def _on_selected(self, sender):
+        attr = sender.section_attr
+        items = list(self._selected.get(attr, {}).values())
+        if not items:
+            return
+        if items and self._confirm_and_remove(attr, items):
+            self._selected[attr] = {}
+
     def _on_section(self, sender):
         attr = sender.section_attr
-        title, verb = next((t, v) for t, a, v in SECTIONS if a == attr)
         items = [i for i in getattr(self._report, attr) if i.removable and i.flagged]
+        self._confirm_and_remove(attr, items)
+
+    def _confirm_and_remove(self, attr, items):
+        """Confirm, then clean up `items`. Returns True if the user went ahead."""
+        title, verb = next((t, v) for t, a, v in SECTIONS if a == attr)
         listing = "\n".join(f"• {i.label} ({fmt_size(i.size)})" for i in items[:15])
         if len(items) > 15:
             listing += f"\n…and {len(items) - 15} more"
         total = fmt_size(sum(i.size for i in items))
         if rumps.alert(title=f"{verb} {len(items)} items ({total})?", message=listing,
                        ok=verb, cancel="Cancel") != 1:
-            return
+            return False
         failures = []
         for item in items:
             ok, err = remove_item(item)
@@ -366,6 +514,7 @@ class DiskSpaceApp(rumps.App):
         if failures:
             rumps.alert(title=f"Some {title.lower()} couldn't be cleaned up", message="\n".join(failures))
         self._start_scan()
+        return True
 
     def _on_delete_unavailable(self, _):
         """Simulators whose runtime is gone can never boot again; simctl removes them all at once."""
@@ -400,6 +549,8 @@ class DiskSpaceApp(rumps.App):
             icon = create_tinted_icon(symbol_name, color)
             if icon:
                 self._set_icon_direct(icon)
+        self._menu_delegate = _MenuDelegate.alloc().init()
+        self._menu._menu.setDelegate_(self._menu_delegate)
         self._start_scan()
         sender.stop()
 
