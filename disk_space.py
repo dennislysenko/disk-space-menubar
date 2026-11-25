@@ -237,12 +237,14 @@ SECTIONS = [
     ("Simulator leftovers", 'sim_junk', "Move to Trash"),
     ("Stale worktrees", 'worktrees', "Remove"),
     ("Big caches", 'caches', "Move to Trash"),
+    ("Downloads", 'downloads', "Move to Trash"),
 ]
 # Sections that list everything (with a total) and flag only part of it
-LIST_ALL_SECTIONS = {'derived_data': "stale", 'archives': "old"}
+LIST_ALL_SECTIONS = {'derived_data': "stale", 'archives': "old", 'downloads': "old"}
 KIND_VERBS = {'derived_data': "Move to Trash", 'archive': "Move to Trash",
               'sim_junk': "Move to Trash", 'build_dir': "Move to Trash",
-              'simulator': "Delete", 'worktree': "Remove", 'cache': "Move to Trash"}
+              'simulator': "Delete", 'worktree': "Remove", 'cache': "Move to Trash",
+              'download': "Move to Trash"}
 
 
 class DiskSpaceApp(rumps.App):

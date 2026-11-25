@@ -19,6 +19,7 @@ DERIVED_DATA_DIR = os.path.join(HOME, 'Library/Developer/Xcode/DerivedData')
 ARCHIVES_DIR = os.path.join(HOME, 'Library/Developer/Xcode/Archives')
 SIM_DEVICES_DIR = os.path.join(HOME, 'Library/Developer/CoreSimulator/Devices')
 TRASH_DIR = os.path.join(HOME, '.Trash')
+DOWNLOADS_DIR = os.path.join(HOME, 'Downloads')
 # Where repos (and their worktrees / ad-hoc -derivedDataPath folders) live
 SCAN_ROOTS = [os.path.join(HOME, 'dev')]
 SCAN_MAX_DEPTH = 6
@@ -44,6 +45,15 @@ KEEP_ARCHIVES_PER_APP = 2
 SIM_JUNK_SUBPATHS = ['data/Library/Caches/com.apple.containermanagerd/Dead',
                      'data/var/db/diagnostics', 'data/var/db/uuidtext']
 MIN_SIM_JUNK_BYTES = 500_000_000
+# Downloads: list top-level entries at least this big (largest first, capped), and flag
+# ones not opened in a while. Installers and archives are flagged sooner, and a zip whose
+# contents were already unpacked next to it is flagged right away.
+MIN_DOWNLOAD_BYTES = 20_000_000
+MAX_DOWNLOAD_ITEMS = 30
+STALE_DOWNLOAD_DAYS = 30
+STALE_INSTALLER_DAYS = 7
+INSTALLER_EXTS = {'.dmg', '.pkg', '.mpkg', '.xip', '.iso', '.zip', '.tar', '.gz', '.tgz',
+                  '.bz2', '.xz', '.7z', '.rar'}
 # Temp + swap at or above this suggests a reboot (both are cleared on boot)
 REBOOT_RECLAIM_BYTES = 15_000_000_000
 
@@ -53,7 +63,7 @@ DAY = 86400
 @dataclass
 class Item:
     """A folder or simulator that looks reclaimable."""
-    kind: str            # 'derived_data' | 'archive' | 'simulator' | 'sim_junk' | 'worktree' | 'build_dir' | 'cache'
+    kind: str            # 'derived_data' | 'archive' | 'simulator' | 'sim_junk' | 'worktree' | 'build_dir' | 'cache' | 'download'
     label: str
     path: str
     size: int
@@ -90,6 +100,7 @@ class Report:
     worktrees: list
     build_dirs: list
     caches: list
+    downloads: list
     temp: TempStatus
     trash_bytes: object  # int, or None when macOS denies access to ~/.Trash
     scanned_at: float
@@ -98,7 +109,7 @@ class Report:
     def cleanable_bytes(self):
         # Caches are excluded: they're in use and refill, so they shouldn't trigger the badge
         items = (self.derived_data + self.archives + self.simulators + self.sim_junk
-                 + self.worktrees + self.build_dirs)
+                 + self.worktrees + self.build_dirs + self.downloads)
         return sum(i.size for i in items if i.removable and i.flagged)
 
 
@@ -434,6 +445,65 @@ def check_trash():
     return du_bytes(TRASH_DIR)
 
 
+def _last_used(paths):
+    """{path: Finder's 'Last opened' time} from Spotlight, for paths that have one."""
+    used = {}
+    for start in range(0, len(paths), 200):
+        chunk = paths[start:start + 200]
+        r = subprocess.run(['mdls', '-raw', '-name', 'kMDItemLastUsedDate', *chunk],
+                           capture_output=True, text=True)
+        for path, value in zip(chunk, r.stdout.split('\0')):
+            try:
+                used[path] = calendar.timegm(time.strptime(value.strip()[:19], '%Y-%m-%d %H:%M:%S'))
+            except ValueError:
+                pass  # "(null)": never opened since it was downloaded
+    return used
+
+
+def check_downloads(now):
+    """Top-level ~/Downloads entries, largest first. Old ones are flagged, installers and
+    archives sooner. These can be the only copy of something, so nothing is assumed safe:
+    the note says why an item is flagged and the user decides."""
+    try:
+        names = [n for n in os.listdir(DOWNLOADS_DIR) if not n.startswith('.')]
+    except OSError:
+        return []
+    entries = []
+    for name in names:
+        path = os.path.join(DOWNLOADS_DIR, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        is_dir = os.path.isdir(path) and not name.endswith(('.app', '.xip'))
+        size = du_bytes(path) if os.path.isdir(path) else st.st_blocks * 512
+        if size >= MIN_DOWNLOAD_BYTES:
+            entries.append((name, path, size, st.st_mtime, is_dir))
+    entries.sort(key=lambda e: -e[2])
+    entries = entries[:MAX_DOWNLOAD_ITEMS]
+    used = _last_used([e[1] for e in entries])
+    lower = {n.lower() for n in names}
+
+    items = []
+    for name, path, size, modified, is_dir in entries:
+        last = max(modified, used.get(path, 0))
+        idle = idle_days(last, now)
+        stem, ext = os.path.splitext(name)
+        ext = ext.lower()
+        installer = ext in INSTALLER_EXTS or name.endswith('.app')
+        unpacked = ext == '.zip' and stem.lower() in lower
+        opened = 'opened' if path in used else 'added'
+        age = f'{opened} {idle:.0f}d ago' if idle >= 1 else f'{opened} today'
+        if unpacked:
+            note, flagged = f'zip already unpacked next to it · {age}', True
+        elif installer:
+            note, flagged = f'installer/archive · {age}', idle >= STALE_INSTALLER_DAYS
+        else:
+            note, flagged = age, idle >= STALE_DOWNLOAD_DAYS
+        items.append(Item('download', name, path, size, idle, note, flagged=flagged))
+    return items
+
+
 def scan():
     now = time.time()
     repos, build_dirs = walk_projects()
@@ -447,6 +517,7 @@ def scan():
         worktrees=check_worktrees(repos, now),
         build_dirs=check_build_dirs(build_dirs, now),
         caches=check_caches(now),
+        downloads=check_downloads(now),
         temp=check_temp(now),
         trash_bytes=check_trash(),
         scanned_at=now,
@@ -460,7 +531,7 @@ if __name__ == '__main__':
     for title, items in (('DerivedData', report.derived_data), ('Archives', report.archives),
                          ('Simulators', report.simulators), ('Simulator leftovers', report.sim_junk),
                          ('Worktrees', report.worktrees), ('Build folders', report.build_dirs),
-                         ('Caches', report.caches)):
+                         ('Caches', report.caches), ('Downloads', report.downloads)):
         print(f'== {title}')
         for i in items:
             print(f'  {gb(i.size):>8}  {i.label}  ({i.note}){"" if i.removable else "  [reveal only]"}')
