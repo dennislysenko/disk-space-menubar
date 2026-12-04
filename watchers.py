@@ -34,9 +34,13 @@ MODEL_CACHES = {'torch', 'whisper', 'huggingface'}
 
 STALE_DERIVED_DATA_DAYS = 7
 STALE_SIM_DAYS = 14
+# Simulators someone named for a one-off QA pass ("iPhone 17 Pro (update-check)") are flagged sooner
+STALE_QA_SIM_DAYS = 3
 STALE_WORKTREE_DAYS = 7
 STALE_BUILD_DIR_DAYS = 7
 MIN_SIM_BYTES = 50_000_000
+# Leftover export folders from Xcode archive uploads (Organizer / xcodebuild -exportArchive)
+EXPORT_TEMP_PREFIX = 'XcodeDistPipeline.'
 # Archives past the newest N per app are flagged (old ones only matter for symbolicating
 # crashes from those exact builds)
 KEEP_ARCHIVES_PER_APP = 2
@@ -63,13 +67,14 @@ DAY = 86400
 @dataclass
 class Item:
     """A folder or simulator that looks reclaimable."""
-    kind: str            # 'derived_data' | 'archive' | 'simulator' | 'sim_junk' | 'worktree' | 'build_dir' | 'cache' | 'download'
+    kind: str            # 'derived_data' | 'archive' | 'simulator' | 'runtime' | 'sim_junk' | 'worktree'
+                         # | 'build_dir' | 'cache' | 'download' | 'export_temp'
     label: str
     path: str
     size: int
     idle_days: float
     note: str = ''
-    removable: bool = True   # False = only safe to reveal (e.g. dirty worktree)
+    removable: bool = True   # every listed item can be acted on; kept for callers that filter
     flagged: bool = True     # False = listed for context only (e.g. DerivedData in active use)
     extra: dict = field(default_factory=dict)
 
@@ -96,11 +101,12 @@ class Report:
     archives: list
     simulators: list
     sim_junk: list
-    runtimes: list       # info only: [(label, size, last_used_days, device_count)]
+    runtimes: list       # Items of kind 'runtime' (never flagged; deleting one is a deliberate choice)
     worktrees: list
     build_dirs: list
     caches: list
     downloads: list
+    export_temp: list
     temp: TempStatus
     trash_bytes: object  # int, or None when macOS denies access to ~/.Trash
     scanned_at: float
@@ -109,7 +115,7 @@ class Report:
     def cleanable_bytes(self):
         # Caches are excluded: they're in use and refill, so they shouldn't trigger the badge
         items = (self.derived_data + self.archives + self.simulators + self.sim_junk
-                 + self.worktrees + self.build_dirs + self.downloads)
+                 + self.worktrees + self.build_dirs + self.downloads + self.export_temp)
         return sum(i.size for i in items if i.removable and i.flagged)
 
 
@@ -205,8 +211,21 @@ def check_derived_data(now):
     return sorted(items, key=lambda i: -i.size)
 
 
+def _device_type_names():
+    """{deviceTypeIdentifier: default name}, to tell custom-named simulators from stock ones."""
+    try:
+        out = subprocess.run(['xcrun', 'simctl', 'list', 'devicetypes', '--json'],
+                             capture_output=True, text=True, timeout=60).stdout
+        return {t['identifier']: t['name'] for t in json.loads(out).get('devicetypes', [])}
+    except Exception:
+        return {}
+
+
 def check_simulators(now):
-    """Idle simulator devices, plus runtime info (runtimes are never offered for deletion)."""
+    """Every shut-down simulator over MIN_SIM_BYTES, plus runtimes.
+
+    Flagged: unavailable ones, ones unused for STALE_SIM_DAYS, and custom-named ones
+    (one-off QA devices) unused for STALE_QA_SIM_DAYS."""
     devices, runtimes = [], []
     try:
         out = subprocess.run(['xcrun', 'simctl', 'list', 'devices', '--json'],
@@ -214,31 +233,41 @@ def check_simulators(now):
         by_runtime = json.loads(out).get('devices', {})
     except Exception:
         by_runtime = {}
+    type_names = _device_type_names()
     device_counts = {}
     for runtime_id, devs in by_runtime.items():
         version = runtime_id.rsplit('.', 1)[-1].replace('-', ' ', 1).replace('-', '.')
         device_counts[runtime_id] = len(devs)
         for d in devs:
-            size = d.get('dataPathSize') or 0
-            data_path = d.get('dataPath', '')
-            device_dir = os.path.dirname(data_path)
-            # simctl's lastBootedAt is often empty; device.plist is rewritten on boot/shutdown
-            last = mtime(os.path.join(device_dir, 'device.plist'))
-            idle = idle_days(last, now)
-            unavailable = not d.get('isAvailable', True)
             if d.get('state') == 'Booted':
                 continue
-            if not unavailable and (idle < STALE_SIM_DAYS or size < MIN_SIM_BYTES):
+            size = d.get('dataPathSize') or 0
+            unavailable = not d.get('isAvailable', True)
+            if size < MIN_SIM_BYTES and not unavailable:
                 continue
-            note = 'unavailable: runtime missing' if unavailable else f'idle {idle:.0f}d'
-            devices.append(Item('simulator', f"{d.get('name')} ({version})", device_dir,
-                                size, idle, note,
-                                extra={'udid': d.get('udid'), 'unavailable': unavailable}))
+            device_dir = os.path.dirname(d.get('dataPath', ''))
+            # simctl's lastBootedAt is often empty; device.plist is rewritten on boot/shutdown
+            idle = idle_days(mtime(os.path.join(device_dir, 'device.plist')), now)
+            name = d.get('name', '')
+            stock = type_names.get(d.get('deviceTypeIdentifier'))
+            custom = bool(stock) and name != stock
+            used = f'used {idle:.0f}d ago' if idle >= 1 else 'used today'
+            if unavailable:
+                note, flagged = 'unavailable: runtime missing', True
+            elif custom:
+                note, flagged = f'QA simulator · {used}', idle >= STALE_QA_SIM_DAYS
+            else:
+                note, flagged = used, idle >= STALE_SIM_DAYS
+            devices.append(Item('simulator', f"{name} ({version})", device_dir, size, idle, note,
+                                flagged=flagged,
+                                extra={'udid': d.get('udid'), 'unavailable': unavailable,
+                                       'custom': custom}))
+    devices.sort(key=lambda i: (not i.flagged, -i.size))
     try:
         out = subprocess.run(['xcrun', 'simctl', 'runtime', 'list', '--json'],
                              capture_output=True, text=True, timeout=60).stdout
         seen_paths = set()
-        for r in json.loads(out).values():
+        for identifier, r in json.loads(out).items():
             # Interrupted deletes leave "Deleting" ghosts that point at the same disk image
             # as the live runtime; count each image once
             if r.get('state') == 'Deleting' or r.get('path') in seen_paths:
@@ -247,9 +276,12 @@ def check_simulators(now):
             last_used = r.get('lastUsedAt')
             last_ts = calendar.timegm(time.strptime(last_used, '%Y-%m-%dT%H:%M:%SZ')) \
                 if last_used else 0
-            runtimes.append((f"iOS {r.get('version')}", r.get('sizeBytes') or 0,
-                             idle_days(last_ts, now),
-                             device_counts.get(r.get('runtimeIdentifier'), 0)))
+            idle = idle_days(last_ts, now)
+            count = device_counts.get(r.get('runtimeIdentifier'), 0)
+            used = 'never used' if not last_ts else f'used {idle:.0f}d ago'
+            runtimes.append(Item('runtime', f"Runtime iOS {r.get('version')}", r.get('path', ''),
+                                 r.get('sizeBytes') or 0, idle, f'{count} devices · {used}',
+                                 flagged=False, extra={'identifier': identifier}))
     except Exception:
         pass
     return devices, runtimes
@@ -359,9 +391,9 @@ def check_worktrees(repos, now):
             status = subprocess.run(['git', '-C', wt_path, 'status', '--porcelain'],
                                     capture_output=True, text=True).stdout
             dirty = bool(status.strip())
-            note = f'idle {idle:.0f}d' + (', uncommitted changes' if dirty else '')
+            note = f'idle {idle:.0f}d' + (', has uncommitted changes' if dirty else '')
             items.append(Item('worktree', f'{repo_label}: {name}', wt_path, du_bytes(wt_path),
-                              idle, note, removable=not dirty, extra={'repo': repo}))
+                              idle, note, extra={'repo': repo, 'dirty': dirty}))
     return items
 
 
@@ -397,15 +429,44 @@ def check_caches(now):
         if size < MIN_CACHE_BYTES:
             continue
         name = os.path.basename(path)
-        note, removable = '', True
+        note, extra = '', {}
         if name in MODEL_CACHES:
             note = 'downloaded models, re-download on next use'
         elif name.startswith('com.apple.') or name == 'CloudKit':
-            note, removable = 'managed by macOS', False
+            note = 'managed by macOS, rebuilds itself'
         elif path.endswith('pnpm/store'):
-            note, removable = 'run `pnpm store prune` instead', False
+            # Trashing the store breaks every pnpm project's hardlinks; prune drops only unused packages
+            note, extra = 'runs `pnpm store prune`', {'command': ['pnpm', 'store', 'prune']}
         items.append(Item('cache', os.path.relpath(path, HOME), path, size,
-                          idle_days(mtime(path), now), note, removable))
+                          idle_days(mtime(path), now), note, extra=extra))
+    return sorted(items, key=lambda i: -i.size)
+
+
+def _open_under(path):
+    """True if any process has a file open under `path` (an export still running)."""
+    r = subprocess.run(['lsof', '+D', path], capture_output=True, text=True)
+    return bool(r.stdout.strip())
+
+
+def check_export_temp(now):
+    """XcodeDistPipeline.* folders in $TMPDIR: copies of the app Xcode makes while exporting
+    an archive for upload, left behind afterwards. Skips any folder a process has open."""
+    tmpdir = os.environ.get('TMPDIR', '')
+    try:
+        names = [n for n in os.listdir(tmpdir) if n.startswith(EXPORT_TEMP_PREFIX)]
+    except OSError:
+        return []
+    items = []
+    for name in names:
+        path = os.path.join(tmpdir, name)
+        if not os.path.isdir(path):
+            continue
+        idle = idle_days(mtime(path), now)
+        if idle < 1 and _open_under(path):
+            continue
+        age = f'{idle:.0f}d old' if idle >= 1 else 'today'
+        items.append(Item('export_temp', f'Xcode export {name[len(EXPORT_TEMP_PREFIX):].strip("~")}',
+                          path, du_bytes(path), idle, f'archive upload leftovers · {age}'))
     return sorted(items, key=lambda i: -i.size)
 
 
@@ -518,6 +579,7 @@ def scan():
         build_dirs=check_build_dirs(build_dirs, now),
         caches=check_caches(now),
         downloads=check_downloads(now),
+        export_temp=check_export_temp(now),
         temp=check_temp(now),
         trash_bytes=check_trash(),
         scanned_at=now,
@@ -534,10 +596,11 @@ if __name__ == '__main__':
                          ('Caches', report.caches), ('Downloads', report.downloads)):
         print(f'== {title}')
         for i in items:
-            print(f'  {gb(i.size):>8}  {i.label}  ({i.note}){"" if i.removable else "  [reveal only]"}')
-    print('== Runtimes')
-    for label, size, idle, n in report.runtimes:
-        print(f'  {gb(size):>8}  {label}  last used {idle:.0f}d ago, {n} devices')
+            print(f'  {gb(i.size):>8}  {"*" if i.flagged else " "} {i.label}  ({i.note})')
+    for title, items in (('Runtimes', report.runtimes), ('Xcode export leftovers', report.export_temp)):
+        print(f'== {title}')
+        for i in items:
+            print(f'  {gb(i.size):>8}  {"*" if i.flagged else " "} {i.label}  ({i.note})')
     t = report.temp
     print(f'== Temp: /private/tmp {gb(t.tmp_bytes)}, $TMPDIR {gb(t.user_temp_bytes)}, '
           f'swap {gb(t.swap_bytes)}, up {t.uptime_days:.1f}d, reboot due: {t.reboot_due}')

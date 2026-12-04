@@ -127,16 +127,36 @@ def move_to_trash(path):
     return ok, (err.localizedDescription() if err else '')
 
 
+def _simulator_booted(udid):
+    r = subprocess.run(['xcrun', 'simctl', 'list', 'devices'], capture_output=True, text=True)
+    return f"({udid}) (Booted)" in r.stdout
+
+
+def erase_simulator(item):
+    """Wipe a simulator's apps and data but keep the device and its UDID."""
+    if _simulator_booted(item.extra['udid']):
+        return False, "That simulator is running now. Shut it down first."
+    r = subprocess.run(['xcrun', 'simctl', 'erase', item.extra['udid']], capture_output=True, text=True)
+    return r.returncode == 0, r.stderr.strip()
+
+
 def remove_item(item):
-    """Perform the cleanup for one watchers.Item. Returns (ok, error message)."""
+    """Perform the cleanup for one watchers.Item. Returns (ok, error message).
+    Files go to the Trash; simulator/runtime deletes and pnpm prune are permanent and are
+    only reached after a confirm that says so."""
     if item.kind == 'simulator':
+        if _simulator_booted(item.extra['udid']):
+            return False, "That simulator is running now. Shut it down first."
         r = subprocess.run(['xcrun', 'simctl', 'delete', item.extra['udid']],
+                           capture_output=True, text=True)
+        return r.returncode == 0, r.stderr.strip()
+    if item.kind == 'runtime':
+        r = subprocess.run(['xcrun', 'simctl', 'runtime', 'delete', item.extra['identifier']],
                            capture_output=True, text=True)
         return r.returncode == 0, r.stderr.strip()
     if item.kind == 'sim_junk':
         # Re-check: the device may have been booted since the scan
-        r = subprocess.run(['xcrun', 'simctl', 'list', 'devices'], capture_output=True, text=True)
-        if f"({item.extra['udid']}) (Booted)" in r.stdout:
+        if _simulator_booted(item.extra['udid']):
             return False, "That simulator is running now. Shut it down first."
         for path in item.extra['paths']:
             ok, err = move_to_trash(path)
@@ -146,18 +166,27 @@ def remove_item(item):
                 os.makedirs(path, exist_ok=True)  # containermanagerd expects the folder
         return True, ''
     if item.kind == 'worktree':
-        repo = item.extra['repo']
-        # No --force: git refuses if the worktree has changes. The branch is kept.
-        cmd = ['git', '-C', repo, 'worktree', 'remove', item.path] if os.path.isdir(item.path) \
-            else ['git', '-C', repo, 'worktree', 'prune']
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        # The folder (uncommitted changes included) goes to the Trash; prune then drops
+        # git's record of it. The branch is kept.
+        if os.path.isdir(item.path):
+            ok, err = move_to_trash(item.path)
+            if not ok:
+                return False, err
+        r = subprocess.run(['git', '-C', item.extra['repo'], 'worktree', 'prune'],
+                           capture_output=True, text=True)
         return r.returncode == 0, r.stderr.strip()
+    if item.kind == 'export_temp' and watchers._open_under(item.path):
+        return False, "An export is still using it."
+    if item.extra.get('command'):
+        r = subprocess.run(item.extra['command'], capture_output=True, text=True,
+                           cwd=os.path.expanduser('~'))
+        return r.returncode == 0, (r.stderr or r.stdout).strip()[-300:]
     return move_to_trash(item.path)
 
 
 # --- multi-select rows -------------------------------------------------------
-# A normal menu item closes the menu when clicked, so removable items are drawn
-# as checkbox rows (a custom view): ticking one keeps the menu open, and the
+# A normal menu item closes the menu when clicked, so every item is drawn
+# as a checkbox row (a custom view): ticking one keeps the menu open, and the
 # section's "Move N selected…" item acts on everything ticked.
 
 ROW_HEIGHT = 22
@@ -233,18 +262,30 @@ SECTIONS = [
     ("DerivedData", 'derived_data', "Move to Trash"),
     ("Xcode archives", 'archives', "Move to Trash"),
     ("Stray build folders", 'build_dirs', "Move to Trash"),
-    ("Idle simulators", 'simulators', "Delete"),
+    ("Simulators", 'simulators', "Delete"),
     ("Simulator leftovers", 'sim_junk', "Move to Trash"),
-    ("Stale worktrees", 'worktrees', "Remove"),
+    ("Stale worktrees", 'worktrees', "Move to Trash"),
     ("Big caches", 'caches', "Move to Trash"),
     ("Downloads", 'downloads', "Move to Trash"),
 ]
+# Groups rendered inside another menu: runtimes under Simulators, export leftovers under Temp
+SUB_GROUPS = {'runtimes': ("Simulator runtimes", "Delete"),
+              'export_temp': ("Xcode export leftovers", "Move to Trash")}
 # Sections that list everything (with a total) and flag only part of it
-LIST_ALL_SECTIONS = {'derived_data': "stale", 'archives': "old", 'downloads': "old"}
-KIND_VERBS = {'derived_data': "Move to Trash", 'archive': "Move to Trash",
-              'sim_junk': "Move to Trash", 'build_dir': "Move to Trash",
-              'simulator': "Delete", 'worktree': "Remove", 'cache': "Move to Trash",
-              'download': "Move to Trash"}
+LIST_ALL_SECTIONS = {'derived_data': "stale", 'archives': "old", 'downloads': "old",
+                     'simulators': "unused"}
+# What each group's action does, shown in its confirm
+PERMANENT = {'simulators': "Delete removes the simulator for good; Erase wipes its apps and "
+                           "data but keeps the device and its ID.",
+             'runtimes': "Deleting a runtime is permanent; Xcode downloads it again (~8 GB) if needed."}
+
+
+def group_info(attr):
+    """(title, verb) for a section or sub-group."""
+    for title, a, verb in SECTIONS:
+        if a == attr:
+            return title, verb
+    return SUB_GROUPS[attr]
 
 
 class DiskSpaceApp(rumps.App):
@@ -339,6 +380,38 @@ class DiskSpaceApp(rumps.App):
             age = fmt_age(time.time() - self._report.scanned_at)
             self._cleanup_header.title = f"Cleanup: {total} reclaimable · scanned {age}"
 
+    def _add_rows(self, menu, attr, items):
+        """Checkbox rows for `items` plus the group's "<verb> N selected…" action."""
+        # Keep ticks across rescans for items that are still there
+        still_there = {i.path: i for i in items}
+        self._selected[attr] = {p: still_there[p] for p in self._selected.get(attr, {})
+                                if p in still_there}
+        for item in items:
+            label = f"{item.label} · {fmt_size(item.size)}"
+            if item.note:
+                label += f" · {item.note}"
+            menu_item = rumps.MenuItem(label)
+            menu.add(menu_item)
+            view, box, reveal = make_check_row(label, item.path in self._selected[attr],
+                                               self._row_target)
+            menu_item._menuitem.setView_(view)
+            # PyObjC wrappers aren't stable, so match clicks by tag
+            box.setTag_(len(self._row_controls))
+            reveal.setTag_(len(self._row_controls))
+            self._row_controls.append((attr, item))
+        if items:
+            sel_item = rumps.MenuItem(f"selected:{attr}")  # unique key; title is set below
+            sel_item.section_attr = attr
+            self._selected_items[attr] = sel_item
+            menu.add(sel_item)
+            self._refresh_selected_item(attr)
+
+    def _finish_submenu(self, menu):
+        # macOS only re-validates menu items when a menu opens, so the "selected" items
+        # are enabled by hand, live, with auto-enabling off
+        if len(menu):
+            menu._menuitem.submenu().setAutoenablesItems_(False)
+
     def _render_report(self):
         report = self._report
         self._row_controls = []
@@ -357,50 +430,21 @@ class DiskSpaceApp(rumps.App):
                                       f" ({fmt_size(sum(i.size for i in flagged))})")
             else:
                 section.title = f"{title}: {len(items)} · {fmt_size(sum(i.size for i in items))}"
-            # Keep ticks across rescans for items that are still there
-            still_there = {i.path: i for i in items if i.removable}
-            selected = {p: still_there[p] for p in self._selected.get(attr, {}) if p in still_there}
-            self._selected[attr] = selected
-            for item in items:
-                label = f"{item.label} · {fmt_size(item.size)}"
-                if item.note:
-                    label += f" · {item.note}"
-                menu_item = rumps.MenuItem(label, callback=self._on_item)
-                menu_item.cleanup_item = item
-                section.add(menu_item)
-                if item.removable:
-                    view, box, reveal = make_check_row(label, item.path in selected, self._row_target)
-                    menu_item._menuitem.setView_(view)
-                    # PyObjC wrappers aren't stable, so match clicks by tag
-                    box.setTag_(len(self._row_controls))
-                    reveal.setTag_(len(self._row_controls))
-                    self._row_controls.append((attr, item))
-            if any(i.removable for i in items):
-                section.add(None)
-                sel_item = rumps.MenuItem("")
-                sel_item.section_attr = attr
-                self._selected_items[attr] = sel_item
-                section.add(sel_item)
-                section._menuitem.submenu().setAutoenablesItems_(False)
-                self._refresh_selected_item(attr)
-            removable = [i for i in flagged if i.removable]
-            if len(removable) > 1 and attr != 'caches':
+            self._add_rows(section, attr, items)
+            if len(flagged) > 1 and attr != 'caches':
                 word = LIST_ALL_SECTIONS.get(attr, "all")
-                all_item = rumps.MenuItem(f"Clean up {word} {len(removable)}…", callback=self._on_section)
+                all_item = rumps.MenuItem(f"{verb} {word} {len(flagged)}…", callback=self._on_section)
                 all_item.section_attr = attr
                 section.add(all_item)
             unavailable = [i for i in items if i.extra.get('unavailable')]
             if unavailable:
-                section.add(None)
                 section.add(rumps.MenuItem(f"Delete {len(unavailable)} unavailable simulators…",
                                            callback=self._on_delete_unavailable))
             if attr == 'simulators' and report.runtimes:
                 section.add(None)
-                for label, size, idle, devices in report.runtimes:
-                    section.add(rumps.MenuItem(
-                        f"Runtime {label} · {fmt_size(size)} · {devices} devices · used {idle:.0f}d ago"))
-                # Show the section for runtime info even when no device is idle
-                items = items or report.runtimes
+                self._add_rows(section, 'runtimes', report.runtimes)
+                items = items or report.runtimes  # show the section for runtimes alone
+            self._finish_submenu(section)
             section.hidden = not items
 
         t = report.temp
@@ -410,12 +454,15 @@ class DiskSpaceApp(rumps.App):
             self._temp_item.title = f"Reboot recommended: {fmt_size(t.reclaimable)} in temp & swap"
         else:
             self._temp_item.title = f"Temp & swap: {fmt_size(t.reclaimable)}"
-        self._temp_item.update([
-            rumps.MenuItem(f"/private/tmp: {fmt_size(t.tmp_bytes)}"),
-            rumps.MenuItem(f"Your temp folder: {fmt_size(t.user_temp_bytes)}"),
-            rumps.MenuItem(f"Swap: {fmt_size(t.swap_bytes)}"),
-            rumps.MenuItem(f"Up {t.uptime_days:.1f} days · all of the above clears on reboot"),
-        ])
+        self._add_rows(self._temp_item, 'export_temp', report.export_temp)
+        if report.export_temp:
+            self._temp_item.add(None)
+        for line in (f"/private/tmp: {fmt_size(t.tmp_bytes)}",
+                     f"Your temp folder: {fmt_size(t.user_temp_bytes)}",
+                     f"Swap: {fmt_size(t.swap_bytes)}",
+                     f"Up {t.uptime_days:.1f} days · temp and swap clear on reboot"):
+            self._temp_item.add(rumps.MenuItem(line))
+        self._finish_submenu(self._temp_item)
         self._temp_item.hidden = False
 
         trash = report.trash_bytes
@@ -429,26 +476,7 @@ class DiskSpaceApp(rumps.App):
     def _open_trash(self, _):
         subprocess.run(['open', os.path.expanduser('~/.Trash')])
 
-    def _on_item(self, sender):
-        item = sender.cleanup_item
-        if not item.removable:
-            subprocess.run(['open', '-R', item.path])
-            return
-        verb = KIND_VERBS[item.kind]
-        message = f"{item.path}\n\n{fmt_size(item.size)}" + (f" · {item.note}" if item.note else "")
-        choice = rumps.alert(title=f"{verb}: {item.label}?", message=message,
-                             ok=verb, cancel="Cancel", other="Reveal in Finder")
-        if choice == -1:
-            subprocess.run(['open', '-R', item.path])
-            return
-        if choice != 1:
-            return
-        ok, err = remove_item(item)
-        if not ok:
-            rumps.alert(title=f"Couldn't clean up {item.label}", message=err or "Unknown error")
-        self._start_scan()
-
-    # --- multi-select ---
+    # --- select, then act ---
 
     def _row_for(self, sender):
         tag = sender.tag()
@@ -475,42 +503,51 @@ class DiskSpaceApp(rumps.App):
         if sel_item is None:
             return
         chosen = list(self._selected.get(attr, {}).values())
-        verb = next(v for _, a, v in SECTIONS if a == attr)
-        # macOS only re-validates menu items when the menu opens, so the section's
-        # submenu has auto-enabling off and this item is enabled by hand, live.
+        _, verb = group_info(attr)
+        if attr == 'simulators':
+            verb = "Delete or erase"
         sel_item.set_callback(self._on_selected)
         if chosen:
             sel_item.title = f"{verb} {len(chosen)} selected ({fmt_size(sum(i.size for i in chosen))})…"
         else:
-            sel_item.title = f"Tick items above to {verb.lower()} several at once"
+            sel_item.title = f"Tick items above to {verb.lower()} them"
         sel_item._menuitem.setEnabled_(bool(chosen))
 
     def _on_selected(self, sender):
         attr = sender.section_attr
         items = list(self._selected.get(attr, {}).values())
-        if not items:
-            return
         if items and self._confirm_and_remove(attr, items):
             self._selected[attr] = {}
 
     def _on_section(self, sender):
         attr = sender.section_attr
-        items = [i for i in getattr(self._report, attr) if i.removable and i.flagged]
-        self._confirm_and_remove(attr, items)
+        self._confirm_and_remove(attr, [i for i in getattr(self._report, attr) if i.flagged])
 
     def _confirm_and_remove(self, attr, items):
         """Confirm, then clean up `items`. Returns True if the user went ahead."""
-        title, verb = next((t, v) for t, a, v in SECTIONS if a == attr)
+        title, verb = group_info(attr)
         listing = "\n".join(f"• {i.label} ({fmt_size(i.size)})" for i in items[:15])
         if len(items) > 15:
             listing += f"\n…and {len(items) - 15} more"
+        dirty = [i for i in items if i.extra.get('dirty')]
+        if dirty:
+            listing += (f"\n\n{len(dirty)} worktree(s) have uncommitted changes; they go to the "
+                        "Trash with the folder.")
+        if attr in PERMANENT:
+            listing += "\n\n" + PERMANENT[attr]
         total = fmt_size(sum(i.size for i in items))
-        if rumps.alert(title=f"{verb} {len(items)} items ({total})?", message=listing,
-                       ok=verb, cancel="Cancel") != 1:
+        other = "Erase instead" if attr == 'simulators' else None
+        choice = rumps.alert(title=f"{verb} {len(items)} items ({total})?", message=listing,
+                             ok=verb, cancel="Cancel", other=other)
+        if choice == 1:
+            action = remove_item
+        elif choice == -1 and other:
+            action = erase_simulator
+        else:
             return False
         failures = []
         for item in items:
-            ok, err = remove_item(item)
+            ok, err = action(item)
             if not ok:
                 failures.append(f"{item.label}: {err or 'unknown error'}")
         if failures:
