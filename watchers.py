@@ -10,6 +10,7 @@ import calendar
 import json
 import os
 import plistlib
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -41,9 +42,9 @@ STALE_BUILD_DIR_DAYS = 7
 MIN_SIM_BYTES = 50_000_000
 # Leftover export folders from Xcode archive uploads (Organizer / xcodebuild -exportArchive)
 EXPORT_TEMP_PREFIX = 'XcodeDistPipeline.'
-# Archives past the newest N per app are flagged (old ones only matter for symbolicating
-# crashes from those exact builds)
-KEEP_ARCHIVES_PER_APP = 2
+# Per app, the latest build of each of the newest N versions is kept; other archives are
+# flagged (old ones only matter for symbolicating crashes from those exact builds)
+KEEP_ARCHIVE_VERSIONS = 3
 # Inside each simulator: app containers left behind by reinstalls (containermanagerd never
 # reaps them) and the unified log store. Both are safe to drop while the device is shut down
 SIM_JUNK_SUBPATHS = ['data/Library/Caches/com.apple.containermanagerd/Dead',
@@ -287,8 +288,18 @@ def check_simulators(now):
     return devices, runtimes
 
 
+def version_key(text):
+    """'4.0.10' -> (4, 0, 10), so versions and build numbers compare numerically."""
+    return tuple(int(n) for n in re.findall(r'\d+', text or '')) or (0,)
+
+
 def check_archives(now):
-    """Every Xcode archive, newest first per app; all but the newest few per app are flagged."""
+    """Every Xcode archive, oldest first per app.
+
+    Kept (not flagged): the latest build of each of the app's KEEP_ARCHIVE_VERSIONS newest
+    versions, by version number (CFBundleShortVersionString), then build number
+    (CFBundleVersion), then creation date for duplicates. Everything else is flagged.
+    Dates come from the archive's Info.plist CreationDate, not the folder."""
     archives = []
     try:
         entries = os.listdir(ARCHIVES_DIR)
@@ -312,27 +323,35 @@ def check_archives(now):
         except Exception:
             info = {}
         props = info.get('ApplicationProperties', {})
-        app = props.get('CFBundleIdentifier') or info.get('Name') or os.path.basename(path)
-        created = info.get('CreationDate')
+        name = info.get('Name') or os.path.basename(path).removesuffix('.xcarchive')
+        created = info.get('CreationDate')  # naive datetime in UTC
         ts = calendar.timegm(created.utctimetuple()) if created else mtime(path)
         version = props.get('CFBundleShortVersionString', '')
         build = props.get('CFBundleVersion', '')
-        label = info.get('Name') or os.path.basename(path).removesuffix('.xcarchive')
-        if version:
-            label += f" {version}" + (f" ({build})" if build else '')
+        label = name + (f" {version}" if version else '') + (f" ({build})" if build else '')
         archives.append(Item('archive', label, path, du_bytes(path), idle_days(ts, now),
-                             extra={'app': app}))
+                             extra={'app': props.get('CFBundleIdentifier') or name, 'app_name': name,
+                                    'created': ts, 'version': version, 'build': build}))
     items = []
-    for app in {a.extra['app'] for a in archives}:
-        group = sorted((a for a in archives if a.extra['app'] == app), key=lambda a: a.idle_days)
-        for rank, a in enumerate(group):
-            age = f"{a.idle_days:.0f}d old" if a.idle_days >= 1 else 'today'
-            if rank < KEEP_ARCHIVES_PER_APP:
-                a.flagged, a.note = False, f'{age} · kept (newest {KEEP_ARCHIVES_PER_APP})'
+    for app in sorted({a.extra['app'] for a in archives},
+                      key=lambda x: next(a.extra['app_name'] for a in archives if a.extra['app'] == x).lower()):
+        group = [a for a in archives if a.extra['app'] == app]
+        newest_versions = sorted({a.extra['version'] for a in group}, key=version_key,
+                                 reverse=True)[:KEEP_ARCHIVE_VERSIONS]
+        keep = set()
+        for v in newest_versions:
+            same = [a for a in group if a.extra['version'] == v]
+            keep.add(max(same, key=lambda a: (version_key(a.extra['build']), a.extra['created'])).path)
+        for a in group:
+            when = time.strftime('%b %-d, %-I:%M %p', time.localtime(a.extra['created']))
+            if a.path in keep:
+                a.flagged, a.note = False, f"{when} · kept (latest {a.extra['version'] or 'build'})"
+            elif a.extra['version'] in newest_versions:
+                a.note = f'{when} · older build'
             else:
-                a.note = f'{age} · older build'
-            items.append(a)
-    return sorted(items, key=lambda i: (i.flagged is False, -i.size))
+                a.note = f'{when} · older version'
+        items += sorted(group, key=lambda a: a.extra['created'])
+    return items
 
 
 def check_sim_junk(now):

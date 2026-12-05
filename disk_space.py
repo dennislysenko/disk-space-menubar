@@ -282,6 +282,8 @@ PERMANENT = {'simulators': "Delete removes the simulator for good; Erase wipes i
 
 def group_info(attr):
     """(title, verb) for a section or sub-group."""
+    if attr.startswith('archives:'):
+        return f"{attr.split(':', 1)[1]} archives", "Move to Trash"
     for title, a, verb in SECTIONS:
         if a == attr:
             return title, verb
@@ -406,6 +408,26 @@ class DiskSpaceApp(rumps.App):
             menu.add(sel_item)
             self._refresh_selected_item(attr)
 
+    def _add_archive_apps(self, section, items):
+        """One submenu per app, rows oldest first, each app with its own selection."""
+        apps = []
+        for item in items:
+            name = item.extra.get('app_name', '?')
+            if name not in apps:
+                apps.append(name)
+        for name in apps:
+            group = [i for i in items if i.extra.get('app_name') == name]
+            old = [i for i in group if i.flagged]
+            title = f"{name}: {fmt_size(sum(i.size for i in group))}"
+            if old:
+                title += f" · {len(old)} old ({fmt_size(sum(i.size for i in old))})"
+            app_menu = rumps.MenuItem(title)
+            section.add(app_menu)
+            self._add_rows(app_menu, f"archives:{name}", group)
+            self._finish_submenu(app_menu)
+        if apps:
+            section.add(None)
+
     def _finish_submenu(self, menu):
         # macOS only re-validates menu items when a menu opens, so the "selected" items
         # are enabled by hand, live, with auto-enabling off
@@ -430,7 +452,10 @@ class DiskSpaceApp(rumps.App):
                                       f" ({fmt_size(sum(i.size for i in flagged))})")
             else:
                 section.title = f"{title}: {len(items)} · {fmt_size(sum(i.size for i in items))}"
-            self._add_rows(section, attr, items)
+            if attr == 'archives':
+                self._add_archive_apps(section, items)
+            else:
+                self._add_rows(section, attr, items)
             if len(flagged) > 1 and attr != 'caches':
                 word = LIST_ALL_SECTIONS.get(attr, "all")
                 all_item = rumps.MenuItem(f"{verb} {word} {len(flagged)}…", callback=self._on_section)
