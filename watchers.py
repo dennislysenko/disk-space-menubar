@@ -413,7 +413,8 @@ def check_worktrees(repos, now):
             note = f'idle {idle:.0f}d' + (', has uncommitted changes' if dirty else '')
             items.append(Item('worktree', f'{repo_label}: {name}', wt_path, du_bytes(wt_path),
                               idle, note, extra={'repo': repo, 'dirty': dirty}))
-    return items
+    # Longest unused first (folders already gone count as unused forever)
+    return sorted(items, key=lambda i: -i.idle_days)
 
 
 def check_build_dirs(build_dirs, now):
