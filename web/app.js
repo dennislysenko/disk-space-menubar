@@ -4,7 +4,7 @@
 const S = {
   onboarded: true, perms: { fda: false, downloads: false }, externalRoots: false, loginItem: true,
   skipped: {}, mode: 'fda', free: null, total: null, report: null, scanning: false,
-  update: false, busy: false, open: null, sel: {}, confirm: null,
+  update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0,
 };
 const STALE_SECONDS = 60 * 60;
 const PALETTE = ['#0a84ff', '#5e5ce6', '#ff9f0a', '#32d74b', '#bf5af2', '#64d2ff', '#ff375f', '#ffd60a', '#ac8e68'];
@@ -16,7 +16,10 @@ const send = (cmd, args = {}) => {
 };
 window.ds = {
   receive(msg) {
+    if (msg.emptied) { showEmptied(msg.emptied); delete msg.emptied; }
     if (msg.results) showResults(msg.results);
+    // A fresh scan already counts what was moved to the Trash
+    if (msg.report && msg.report.trash != null && !msg.results) S.trashed = 0;
     Object.assign(S, msg);
     if (msg.report) pruneSelection();
     render();
@@ -56,6 +59,8 @@ function pruneSelection() {
   const ids = new Set(allItems().map((i) => i.id));
   for (const k of Object.keys(S.sel)) if (!ids.has(k)) delete S.sel[k];
 }
+// Trash size from the last scan plus anything moved there since (null if it can't be read)
+const trashSize = () => (S.report && S.report.trash != null ? S.report.trash + S.trashed : (S.trashed || null));
 const isStale = () => S.report && Date.now() / 1000 - S.report.scanned_at > STALE_SECONDS;
 
 // --- views ---------------------------------------------------------------
@@ -183,14 +188,18 @@ function footer() {
       <button class="btn ghost" data-a="clear">Clear</button>
       <button class="btn blue" data-a="confirm">${sel.every((i) => i.action === 'trash') ? 'Move to Trash' : 'Remove'}…</button></div>`;
   }
-  const trash = S.report && S.report.trash != null ? ` · <button data-a="openTrash">Trash ${fmt(S.report.trash)}</button>` : '';
+  const trashBytes = trashSize();
+  const canEmpty = trashBytes != null && trashBytes > 0;
+  const trash = trashBytes != null && !canEmpty ? ` · <button data-a="openTrash">Trash empty</button>` : '';
   let st;
   if (S.scanning) st = `<span class="st">Scanning…${trash}</span>`;
   else if (isStale()) st = `<span class="st stale">${icon('triangle-alert', 14)}Last scan ${ago(S.report.scanned_at)} · may be out of date</span>`;
   else if (S.report) st = `<span class="st">Scanned ${ago(S.report.scanned_at)}${trash}</span>`;
   else st = '<span class="st"></span>';
   const blue = isStale() && !S.scanning;
-  return `<div class="foot">${st}<button class="btn ${blue ? 'blue' : 'quiet'}" data-a="scan" ${S.scanning ? 'disabled' : ''} style="display:flex;align-items:center;gap:6px">${icon('refresh-cw', 13)}Rescan</button></div>`;
+  const empty = canEmpty
+    ? `<button class="btn quiet" data-a="askEmpty" title="Empty Trash" style="display:flex;align-items:center;gap:6px">${icon('trash-2', 13)}Empty ${fmt(trashBytes)}</button>` : '';
+  return `<div class="foot">${st}${empty}<button class="btn ${blue ? 'blue' : 'quiet'}" data-a="scan" ${S.scanning ? 'disabled' : ''} style="display:flex;align-items:center;gap:6px">${icon('refresh-cw', 13)}Rescan</button></div>`;
 }
 
 function mainView() {
@@ -232,6 +241,15 @@ function onboardingView() {
 // --- confirm sheet + results ----------------------------------------------
 function renderModal() {
   const m = document.getElementById('modal');
+  if (S.confirmEmpty) {
+    const size = trashSize();
+    m.hidden = false;
+    m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Empty Trash">
+      <h2>Empty the Trash${size ? ` (${fmt(size)})` : ''}?</h2>
+      <div class="warn">Everything in the Trash is deleted for good, including things you put there yourself. This can't be undone.</div>
+      <div class="row"><button class="btn quiet" data-a="cancel">Cancel</button><button class="btn blue" data-a="doEmpty">Empty Trash</button></div></div>`;
+    return;
+  }
   if (!S.confirm) { m.hidden = true; m.innerHTML = ''; return; }
   const items = S.confirm;
   const perm = items.filter((i) => i.action === 'permanent');
@@ -254,12 +272,25 @@ function renderModal() {
 let toastTimer;
 function showResults(results) {
   const ok = results.filter((r) => r.ok), bad = results.filter((r) => !r.ok);
+  const moved = ok.filter((r) => r.trashed).reduce((s, r) => s + (r.size || 0), 0);
+  S.trashed += moved;
   const t = document.getElementById('toast');
-  t.innerHTML = `${ok.length ? `Cleaned up ${ok.length} item${ok.length > 1 ? 's' : ''}.` : ''}${bad.length ? `<div style="color:var(--amber);margin-top:4px">${bad.map((r) => `${esc(r.label)}: ${esc(r.error || 'failed')}`).join('<br>')}</div>` : ''}`;
+  const trashNote = moved ? ` ${fmt(moved)} is in the Trash; empty it to get the space back. <button class="btn soft" data-a="askEmpty" style="margin-left:4px;padding:4px 8px">Empty Trash</button>` : '';
+  t.innerHTML = `${ok.length ? `Cleaned up ${ok.length} item${ok.length > 1 ? 's' : ''}.${trashNote}` : ''}${bad.length ? `<div style="color:var(--amber);margin-top:4px">${bad.map((r) => `${esc(r.label)}: ${esc(r.error || 'failed')}`).join('<br>')}</div>` : ''}`;
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, bad.length ? 9000 : 4000);
   S.sel = {};
+  S.busy = false;
+}
+
+function showEmptied(r) {
+  const t = document.getElementById('toast');
+  t.innerHTML = r.ok ? `Emptied the Trash${r.freed ? ` · ${fmt(r.freed)} freed` : ''}.` : `<span style="color:var(--amber)">Couldn't empty the Trash: ${esc(r.error || 'unknown error')}</span>`;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+  if (r.ok) { S.trashed = 0; if (S.report) S.report.trash = 0; }
   S.busy = false;
 }
 
@@ -277,9 +308,11 @@ document.addEventListener('click', (e) => {
       S.open = null; break;
     case 'clear': S.sel = {}; break;
     case 'confirm': S.confirm = selected(); break;
-    case 'cancel': S.confirm = null; break;
+    case 'cancel': S.confirm = null; S.confirmEmpty = false; break;
+    case 'askEmpty': document.getElementById('toast').hidden = true; S.confirmEmpty = true; break;
+    case 'doEmpty': S.confirmEmpty = false; S.busy = true; send('emptyTrash'); break;
     case 'doRemove':
-      send('act', { items: S.confirm.map((i) => ({ id: i.id, kind: i.kind, path: i.path, label: i.label, extra: i.extra })) });
+      send('act', { items: S.confirm.map((i) => ({ id: i.id, kind: i.kind, path: i.path, label: i.label, size: i.size, action: i.action, extra: i.extra })) });
       S.confirm = null; S.busy = true; break;
     case 'openTrash': send('openTrash'); return;
     case 'openXcode': send('openApp', { name: 'Xcode' }); return;
@@ -301,7 +334,7 @@ document.addEventListener('change', (e) => {
   if (el.checked) S.sel[el.dataset.id] = true; else delete S.sel[el.dataset.id];
   render();
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.confirm) { S.confirm = null; render(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && (S.confirm || S.confirmEmpty)) { S.confirm = null; S.confirmEmpty = false; render(); } });
 setInterval(() => { if (S.onboarded && S.report) render(); }, 60000);  // keep "x min ago" fresh
 
 render();

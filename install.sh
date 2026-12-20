@@ -30,6 +30,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>Disk Space asks Finder to empty the Trash when you click Empty Trash.</string>
     <key>DSRepoPath</key><string>$REPO</string>
 </dict>
 </plist>

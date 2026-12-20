@@ -97,7 +97,7 @@ svg.ic { flex: none; }
 
 /* footer */
 .foot { border-top: 1px solid var(--line); padding: 10px 12px 10px 14px; display: flex; align-items: center; gap: 8px; background: var(--bg2); }
-.foot .st { flex: 1; font-size: 12px; color: var(--text3); display: flex; align-items: center; gap: 6px; }
+.foot .st { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--text3); display: flex; align-items: center; gap: 6px; }
 .foot .st.stale { color: var(--amber); }
 .foot .st button { color: inherit; padding: 0; text-decoration: underline dotted; }
 .upd { height: 44px; flex: none; padding: 0 8px 0 16px; display: flex; align-items: center; gap: 10px; background: var(--blue-soft); border-top: 1px solid rgba(10,132,255,0.3); }
@@ -138,3 +138,4 @@ svg.ic { flex: none; }
 .sheet .row { display: flex; justify-content: flex-end; gap: 8px; }
 .toast { position: fixed; left: 14px; right: 14px; bottom: 60px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.4; box-shadow: 0 8px 24px rgba(0,0,0,0.3); }
 .toast[hidden] { display: none; }
+.toast .btn { vertical-align: baseline; }

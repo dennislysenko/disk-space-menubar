@@ -193,7 +193,8 @@ def act(items):
             ok, err = act_one(it)
         except Exception as e:  # report and keep going with the rest
             ok, err = False, str(e)
-        results.append({'id': it.get('id'), 'label': it.get('label'), 'ok': ok, 'error': err})
+        results.append({'id': it.get('id'), 'label': it.get('label'), 'ok': ok, 'error': err,
+                        'size': it.get('size', 0), 'trashed': ok and it.get('action') == 'trash'})
     return {'results': results}
 
 

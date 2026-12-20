@@ -57,6 +57,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     var onboarded: Bool { defaults.bool(forKey: "onboarded") }
 
+    /// Opening the app again (Finder, Spotlight, `open`) shows the popover
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showPopover()
+        return false
+    }
+
+    let isPreview = Bundle.main.bundlePath.contains("/build/preview/")
+
     @objc func statusClicked() {
         // Right-click (or Control-click) shows a small menu with Quit
         if let e = NSApp.currentEvent, e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
@@ -118,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if ((r["cleanable"] as? NSNumber)?.int64Value ?? 0) >= badgeBytes { badge += " •" }
             if r["reboot_due"] as? Bool == true { badge += " ↻" }
         }
-        button.title = String(format: " %.0fGB", gb) + badge
+        button.title = String(format: " %.0fGB", gb) + badge + (isPreview ? " (new)" : "")
     }
 
     // MARK: permissions
@@ -263,6 +271,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     self.push()
                 }
             }
+        case "emptyTrash":
+            emptyTrash()
         case "enableLogin":
             enableLoginItem()
             push()
@@ -282,6 +292,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             NSApp.terminate(nil)
         default:
             break
+        }
+    }
+
+    /// Deletes everything in the Trash for good (the page confirms first). With Full Disk
+    /// Access the files are removed directly; without it, Finder is asked to empty the Trash,
+    /// which macOS asks permission for once.
+    func emptyTrash() {
+        let before = freeBytes()?.free ?? 0
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            let trash = home + "/.Trash"
+            var error = ""
+            if let names = try? fm.contentsOfDirectory(atPath: trash) {
+                var failed: [String] = []
+                for name in names where name != ".DS_Store" {
+                    do { try fm.removeItem(atPath: trash + "/" + name) } catch { failed.append(name) }
+                }
+                if !failed.isEmpty {
+                    error = "\(failed.count) item(s) couldn't be deleted (locked or in use): " + failed.prefix(3).joined(separator: ", ")
+                }
+            } else {
+                var err: NSDictionary?
+                NSAppleScript(source: "tell application \"Finder\" to empty trash")?.executeAndReturnError(&err)
+                if let err = err { error = err[NSAppleScript.errorMessage] as? String ?? "Finder refused" }
+            }
+            // APFS frees space a moment after the delete
+            Thread.sleep(forTimeInterval: 1.5)
+            DispatchQueue.main.async {
+                let freed = max(0, (self.freeBytes()?.free ?? before) - before)
+                self.refreshTitle()
+                self.push(extra: ["emptied": ["ok": error.isEmpty, "error": error, "freed": freed]])
+            }
         }
     }
 
