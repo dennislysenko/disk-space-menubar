@@ -61,6 +61,16 @@ function pruneSelection() {
 }
 // Trash size from the last scan plus anything moved there since (null if it can't be read)
 const trashSize = () => (S.report && S.report.trash != null ? S.report.trash + S.trashed : (S.trashed || null));
+// Short display names for the review sheet: drop path prefixes, name common caches
+const CACHE_NAMES = { 'org.swift.swiftpm': 'SwiftPM cache', Homebrew: 'Homebrew cache', store: 'pnpm store', '.npm': 'npm cache',
+  pip: 'pip cache', Yarn: 'Yarn cache', CocoaPods: 'CocoaPods cache', 'ms-playwright': 'Playwright browsers', 'go-build': 'Go build cache', uv: 'uv cache' };
+function shortLabel(i) {
+  const parts = i.path.split('/').filter(Boolean);
+  const last = parts[parts.length - 1] || i.label;
+  if (i.kind === 'cache') return CACHE_NAMES[last] || last;
+  if (i.kind === 'build_dir') return `${parts[parts.length - 2] || last}/${last}`;
+  return i.label;
+}
 const isStale = () => S.report && Date.now() / 1000 - S.report.scanned_at > STALE_SECONDS;
 
 // --- views ---------------------------------------------------------------
@@ -259,18 +269,22 @@ function renderModal() {
   const remote = items.filter((i) => i.extra && (i.extra.local_only || i.extra.unpushed));
   const dirty = items.filter((i) => i.extra && i.extra.dirty);
   const notes = [];
-  if (perm.length) notes.push(`${perm.length === 1 ? "1 can't go to the Trash and is" : `${perm.length} can't go to the Trash and are`} removed for good (${perm.map((i) => esc(i.label)).slice(0, 3).join(', ')}${perm.length > 3 ? '…' : ''}). Xcode and package managers download them again if needed.`);
-  if (remote.length) notes.push(`${remote.length} worktree${remote.length > 1 ? 's have' : ' has'} commits that aren't on GitHub. The branch stays in the repo, but only on this Mac.`);
-  if (dirty.length) notes.push(`${dirty.length} worktree${dirty.length > 1 ? 's have' : ' has'} uncommitted changes; they go to the Trash with the folder.`);
-  const trashN = items.length - perm.length;
+  if (remote.length) notes.push(`${remote.length} worktree${remote.length > 1 ? 's have' : ' has'} commits not on GitHub (the branch stays on this Mac).`);
+  if (dirty.length) notes.push(`${dirty.length} worktree${dirty.length > 1 ? 's have' : ' has'} uncommitted changes.`);
+  const where = !items.length ? '' : perm.length === 0 ? 'Everything goes to the Trash.'
+    : perm.length === items.length ? 'These are removed for good; they download again when needed.'
+    : `Everything goes to the Trash except ${perm.map((i) => esc(shortLabel(i))).join(', ')}, which ${perm.length > 1 ? 'are' : 'is'} removed for good.`;
+  const titles = Object.fromEntries(categories().map((c) => [c.id, c.title]));
+  const order = categories().map((c) => c.id);
+  const groups = order.map((id) => [id, shown.filter((i) => i.cat === id)]).filter((g) => g[1].length);
   m.hidden = false;
   m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Confirm cleanup">
-    <h2>${items.length ? `Remove ${items.length} item${items.length > 1 ? 's' : ''} (${fmt(total(items))})?` : 'Nothing selected'}</h2>
-    <div class="pick-list">${shown.map((i) => `<label class="item">
+    <h2>${items.length ? `Remove ${items.length} item${items.length > 1 ? 's' : ''} · ${fmt(total(items))}` : 'Nothing selected'}</h2>
+    <div class="pick-list">${groups.map(([id, list]) => `<div class="pick-head">${esc(titles[id] || id)}</div>${list.map((i) => `<label class="pick">
       <input type="checkbox" data-a="pick" data-id="${esc(i.id)}" ${S.sel[i.id] ? 'checked' : ''} aria-label="${esc(i.label)}">
-      <span class="item-txt"><span class="l">${esc(i.label)}</span>${i.note ? `<span class="n ${i.warn ? 'warn' : ''}">${esc(i.note)}</span>` : ''}</span>
-      <span class="size">${fmt(i.size)}</span></label>`).join('')}</div>
-    ${trashN ? `<div class="small" style="text-align:left">${trashN} go${trashN === 1 ? 'es' : ''} to the Trash. Put Back works until you empty it.</div>` : ''}
+      <span class="pl" title="${esc(i.path)}">${esc(shortLabel(i))}</span>${i.warn ? icon('triangle-alert', 12, 'pw') : ''}
+      <span class="ps">${fmt(i.size)}</span></label>`).join('')}`).join('')}</div>
+    <div class="small" style="text-align:left">${where}</div>
     ${notes.map((n) => `<div class="warn">${n}</div>`).join('')}
     <div class="row"><button class="btn quiet" data-a="cancel">Cancel</button><button class="btn blue" data-a="doRemove" ${items.length ? '' : 'disabled'}>Remove</button></div></div>`;
   const list = m.querySelector('.pick-list');
