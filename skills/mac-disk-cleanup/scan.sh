@@ -73,8 +73,31 @@ for dev in "$SIMDEV"/*/; do
   fi
 done
 
+# --- Simulator runtimes (report only; delete is permanent) ---
+if command -v python3 >/dev/null; then
+  DEVJSON=$(mktemp)
+  xcrun simctl list devices -j 2>/dev/null > "$DEVJSON"
+  xcrun simctl runtime list -j 2>/dev/null | python3 -c '
+import json, sys
+try: devs = json.load(open(sys.argv[1])).get("devices", {})
+except Exception: devs = {}
+for rid, r in json.load(sys.stdin).items():
+    ver = r.get("version", "?")
+    key = "iOS-" + ver.replace(".", "-")
+    n = sum(len(v) for k, v in devs.items() if k.endswith(key))
+    last = (r.get("lastUsedAt") or "")[:10] or "never recorded"
+    print("%d\t%s\tiOS %s (%s): %d simulators, last used %s; xcrun simctl runtime delete %s (permanent)" % (r.get("sizeBytes", 0) // 1024, rid, ver, r.get("build", "?"), n, last, rid))
+' "$DEVJSON" 2>/dev/null | while IFS=$'\t' read -r k id note; do emit "$k" SimRuntime "$id" "$note"; done
+  rm -f "$DEVJSON"
+fi
+
+# --- Universal Clipboard archives (may be the only copy: report only) ---
+for f in "$HOME/Library/Group Containers/group.com.apple.coreservices.useractivityd/shared-pasteboard/archives"/*; do
+  emit "$(kb "$f")" ClipboardArchive "$f" "Finder copy kept for Handoff; inspect: aa list -i <file> | head; may be the only copy"
+done
+
 # --- Temp ---
-k=$(kb "$VARX"/com.google.Chrome.code_sign_clone/*); emit "$k" ChromeClones "$VARX/com.google.Chrome.code_sign_clone" "Chrome copies left by killed (often Playwright) launches; keep the newest if Chrome is running"
+k=$(kb "$VARX"/com.google.Chrome.code_sign_clone/*); emit "$k" ChromeClones "$VARX/com.google.Chrome.code_sign_clone" "Chrome copies left by killed (often Playwright) launches; APFS clones: du overstates, real gain ~0.1 GB each; keep the newest if Chrome is running"
 emit "$(kb /private/tmp)" Tmp /private/tmp "check contents; cleared on reboot"
 
 # --- Package / tool caches ---
@@ -101,8 +124,15 @@ if [ -d "$DEV_ROOT" ]; then
     p=$(dirname "$d")
     last=$(git -C "$p" log -1 --format=%ct 2>/dev/null || stat -f %m "$p")
     idle=$(( (now - ${last:-now}) / 86400 ))
-    [ "$idle" -gt "$IDLE_DAYS" ] && emit "$(kb "$d")" "$(basename "$d")" "$d" "project idle ${idle}d; reinstall/rebuild"
-  done < <(find "$DEV_ROOT" -maxdepth 6 \( -name node_modules -o -name .build -o -name Pods -o -name .next -o -name .gradle \) -type d -prune 2>/dev/null)
+    [ "$idle" -gt "$IDLE_DAYS" ] || continue
+    note="project idle ${idle}d; reinstall/rebuild"
+    case "$(basename "$d")" in .venv|venv|.venv-*)
+      note="project idle ${idle}d; venv: needs a requirements/lock file to rebuild"
+      la=$(grep -l "$d" "$HOME"/Library/LaunchAgents/*.plist 2>/dev/null | head -1)
+      [ -n "$la" ] && note="$note; IN USE by LaunchAgent $(basename "$la") (bootout first)" ;;
+    esac
+    emit "$(kb "$d")" "$(basename "$d")" "$d" "$note"
+  done < <(find "$DEV_ROOT" -maxdepth 6 \( -name node_modules -o -name .build -o -name Pods -o -name .next -o -name .gradle -o -name .dart_tool -o -name .venv -o -name venv -o -name '.venv-*' \) -type d -prune 2>/dev/null)
 
   # git worktrees: report only, never auto-remove
   while IFS= read -r g; do
