@@ -51,7 +51,14 @@ def apply():
     r = _git('pull', '--ff-only', 'origin', BRANCH, timeout=180)
     if r.returncode != 0:
         return False, f"git pull failed: {r.stderr.strip()}"
-    pip = os.path.join(REPO, 'venv', 'bin', 'pip')
+    venv = os.path.join(REPO, 'venv')
+    pip = os.path.join(venv, 'bin', 'pip')
+    # A Homebrew Python upgrade leaves the venv pointing at a Python that's gone: rebuild it
+    if os.path.isdir(venv) and subprocess.run([os.path.join(venv, 'bin', 'python3'), '-c', ''],
+                                              capture_output=True).returncode != 0:
+        r = subprocess.run(['python3', '-m', 'venv', '--clear', venv], capture_output=True, text=True)
+        if r.returncode != 0:
+            return False, f"rebuilding the Python environment failed: {r.stderr.strip()}"
     if os.path.exists(pip):
         r = subprocess.run([pip, 'install', '-q', '-r', os.path.join(REPO, 'requirements.txt')],
                            capture_output=True, text=True)
