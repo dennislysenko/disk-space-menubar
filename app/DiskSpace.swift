@@ -92,6 +92,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         push()
+        refreshTrash()
+        // Access was just granted: the last scan left out Downloads and the Trash
+        if hasFullDiskAccess, let r = report, r["trash"] is NSNull { scan() }
         // While setup is open, notice when Full Disk Access gets switched on in System Settings
         permTimer?.invalidate()
         if !onboarded {
@@ -147,6 +150,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     var loginItemInstalled: Bool {
         FileManager.default.fileExists(atPath: home + "/Library/LaunchAgents/com.diskspace.menubar.plist")
+    }
+
+    /// Size of ~/.Trash, or nil when macOS won't let us look (no Full Disk Access)
+    func trashBytes() -> Int64? {
+        let url = URL(fileURLWithPath: home + "/.Trash")
+        guard (try? FileManager.default.contentsOfDirectory(atPath: url.path)) != nil else { return nil }
+        var total: Int64 = 0
+        let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .isRegularFileKey]
+        if let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) {
+            for case let f as URL in e {
+                if let v = try? f.resourceValues(forKeys: Set(keys)), v.isRegularFile == true {
+                    total += Int64(v.totalFileAllocatedSize ?? 0)
+                }
+            }
+        }
+        return total
+    }
+
+    /// Measure the Trash in the background and send it to the page
+    func refreshTrash(extra: [String: Any] = [:]) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let size = self.trashBytes()
+            DispatchQueue.main.async {
+                var msg = extra
+                msg["trashBytes"] = size.map { NSNumber(value: $0) } ?? NSNull()
+                self.push(extra: msg)
+            }
+        }
     }
 
     // MARK: state to the page
@@ -248,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                   let input = try? JSONSerialization.data(withJSONObject: items) else { return }
             runBackend(["act"], input: input) { [weak self] data in
                 let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-                self?.push(extra: ["results": obj["results"] ?? [["label": "Cleanup", "ok": false, "error": "No response"]]])
+                self?.refreshTrash(extra: ["results": obj["results"] ?? [["label": "Cleanup", "ok": false, "error": "No response"]]])
                 self?.scan()
             }
         case "reveal":
@@ -338,7 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let freed = max(0, (self.freeBytes()?.free ?? before) - before)
                 if error.isEmpty { self.defaults.removeObject(forKey: "lastCleanup") }
                 self.refreshTitle()
-                self.push(extra: ["emptied": ["ok": error.isEmpty, "error": error, "freed": freed]])
+                self.refreshTrash(extra: ["emptied": ["ok": error.isEmpty, "error": error, "freed": freed]])
             }
         }
     }

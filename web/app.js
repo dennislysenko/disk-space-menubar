@@ -4,7 +4,7 @@
 const S = {
   onboarded: true, perms: { fda: false, downloads: false }, externalRoots: false, loginItem: true,
   skipped: {}, mode: 'fda', free: null, total: null, report: null, scanning: false,
-  update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0, excluded: [], askExclude: null, lastCleanup: null, justCleaned: null, freedCard: null,
+  update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0, excluded: [], askExclude: null, lastCleanup: null, justCleaned: null, freedCard: null, trashBytes: undefined,
 };
 const STALE_SECONDS = 60 * 60;
 const PALETTE = ['#0a84ff', '#5e5ce6', '#ff9f0a', '#32d74b', '#bf5af2', '#64d2ff', '#ff375f', '#ffd60a', '#ac8e68'];
@@ -65,7 +65,9 @@ function pruneSelection() {
   for (const k of Object.keys(S.sel)) if (!ids.has(k)) delete S.sel[k];
 }
 // Trash size from the last scan plus anything moved there since (null if it can't be read)
-const trashSize = () => (S.report && S.report.trash != null ? S.report.trash + S.trashed
+// The app measures the Trash each time the popover opens (trashBytes); null = not allowed to look
+const trashSize = () => (S.trashBytes != null ? S.trashBytes
+  : S.report && S.report.trash != null ? S.report.trash + S.trashed
   : S.lastCleanup ? S.lastCleanup.bytes : (S.trashed || null));
 const TRASH_REMIND = 50e6;  // show the Trash card from 50 MB
 // Short display names for the review sheet: drop path prefixes, name common caches
@@ -234,6 +236,11 @@ function trashCard() {
       <button class="btn quiet" data-a="dismissFreed">Done</button></div></div>`;
   }
   const size = trashSize();
+  if (S.trashBytes === null && !S.lastCleanup && !S.trashed) {
+    return `<div class="tc slim"><div class="tc-top"><span class="tc-badge soft">${icon('trash-2', 16)}</span>
+      <div class="tc-txt"><div class="tc-sub" style="margin:0">Disk Space can't see your Trash yet, so it can't remind you to empty it.</div></div>
+      <button class="btn soft" data-a="openFDA">Allow</button></div></div>`;
+  }
   if (!size || size < TRASH_REMIND) return '';
   const fresh = S.justCleaned;
   const lc = S.lastCleanup;

@@ -179,3 +179,5 @@ svg.ic { flex: none; }
 .tc-act { display: flex; justify-content: flex-end; gap: 6px; }
 .tc-act .btn.green { padding: 9px 14px; font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .tc-badge.pop, .tc-bar b { animation: none; } }
+.tc.slim { padding: 10px 12px; }
+.tc.slim .tc-badge { width: 30px; height: 30px; }
