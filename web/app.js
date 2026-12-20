@@ -276,7 +276,9 @@ function renderModal() {
     : `Everything goes to the Trash except ${perm.map((i) => esc(shortLabel(i))).join(', ')}, which ${perm.length > 1 ? 'are' : 'is'} removed for good.`;
   const titles = Object.fromEntries(categories().map((c) => [c.id, c.title]));
   const order = categories().map((c) => c.id);
-  const groups = order.map((id) => [id, shown.filter((i) => i.cat === id)]).filter((g) => g[1].length);
+  // Biggest first: groups by how much of them is in this list, items by size
+  const groups = order.map((id) => [id, shown.filter((i) => i.cat === id).sort((a, b) => b.size - a.size)])
+    .filter((g) => g[1].length).sort((a, b) => total(b[1]) - total(a[1]));
   m.hidden = false;
   m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Confirm cleanup">
     <h2>${items.length ? `Remove ${items.length} item${items.length > 1 ? 's' : ''} · ${fmt(total(items))}` : 'Nothing selected'}</h2>
