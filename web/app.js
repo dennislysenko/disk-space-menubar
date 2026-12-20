@@ -1,0 +1,308 @@
+// Disk Space popover UI. The Swift app pushes state with window.ds.receive({...});
+// the page asks for things with send(cmd, args), handled in app/DiskSpace.swift.
+
+const S = {
+  onboarded: true, perms: { fda: false, downloads: false }, externalRoots: false, loginItem: true,
+  skipped: {}, mode: 'fda', free: null, total: null, report: null, scanning: false,
+  update: false, busy: false, open: null, sel: {}, confirm: null,
+};
+const STALE_SECONDS = 60 * 60;
+const PALETTE = ['#0a84ff', '#5e5ce6', '#ff9f0a', '#32d74b', '#bf5af2', '#64d2ff', '#ff375f', '#ffd60a', '#ac8e68'];
+
+const send = (cmd, args = {}) => {
+  const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ds;
+  if (h) h.postMessage({ cmd, ...args });
+  else console.log('send', cmd, args);
+};
+window.ds = {
+  receive(msg) {
+    if (msg.results) showResults(msg.results);
+    Object.assign(S, msg);
+    if (msg.report) pruneSelection();
+    render();
+  },
+};
+
+// --- helpers -------------------------------------------------------------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const icon = (name, size = 16, cls = '') => `<svg class="ic ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${(window.ICONS || {})[name] || ''}</svg>`;
+const gb = (b) => b / 1e9;
+function fmt(b) {
+  if (b == null) return '–';
+  if (b >= 1e9) return `${gb(b).toFixed(1)} GB`;
+  if (b >= 1e6) return `${Math.round(b / 1e6)} MB`;
+  return `${Math.max(0, Math.round(b / 1e3))} KB`;
+}
+function ago(ts) {
+  const s = Date.now() / 1000 - ts;
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+const dotColor = (b) => (gb(b) >= 10 ? 'var(--red)' : gb(b) >= 5 ? 'var(--orange)' : gb(b) >= 1 ? 'var(--yellow)' : 'var(--green)');
+const dotLabel = (b) => (gb(b) >= 10 ? '10 GB or more' : gb(b) >= 5 ? '5–10 GB' : gb(b) >= 1 ? '1–5 GB' : 'under 1 GB');
+const freeTint = (b) => (gb(b) > 30 ? 'var(--green)' : gb(b) > 20 ? 'var(--yellow)' : gb(b) > 10 ? 'var(--orange)' : 'var(--red)');
+const total = (items) => items.reduce((s, i) => s + i.size, 0);
+
+function categories() {
+  const cats = (S.report && S.report.categories) || [];
+  return cats.map((c) => ({ ...c, items: [...c.items].sort((a, b) => b.size - a.size), total: total(c.items) }))
+    .sort((a, b) => b.total - a.total);
+}
+const allItems = () => categories().flatMap((c) => c.items.map((i) => ({ ...i, cat: c.id, info: c.info_only })));
+const selected = () => allItems().filter((i) => S.sel[i.id]);
+function pruneSelection() {
+  const ids = new Set(allItems().map((i) => i.id));
+  for (const k of Object.keys(S.sel)) if (!ids.has(k)) delete S.sel[k];
+}
+const isStale = () => S.report && Date.now() / 1000 - S.report.scanned_at > STALE_SECONDS;
+
+// --- views ---------------------------------------------------------------
+function render() {
+  const root = document.getElementById('root');
+  const scroller = root.querySelector('.list, .ob');
+  const top = scroller ? scroller.scrollTop : 0;
+  root.innerHTML = S.onboarded ? mainView() : onboardingView();
+  const again = root.querySelector('.list, .ob');
+  if (again) again.scrollTop = top;  // re-rendering shouldn't jump the list back to the top
+  renderModal();
+}
+
+function header() {
+  const free = S.free ?? (S.report && S.report.disk.free);
+  const tot = S.total ?? (S.report && S.report.disk.total);
+  if (free == null || !tot) return '<div class="head"></div>';
+  const used = tot - free;
+  const segs = [];
+  if (S.report) {
+    categories().forEach((c, i) => { if (c.total > used * 0.004) segs.push([c.title, c.total, PALETTE[i % PALETTE.length]]); });
+  }
+  const known = segs.reduce((s, x) => s + x[1], 0);
+  segs.push([S.report ? 'Everything else' : 'Used', Math.max(0, used - known), '#636366']);
+  return `<div class="head">
+    <div class="head-top">
+      <div class="free"><b style="color:${freeTint(free)}">${gb(free).toFixed(0)}</b><span>GB free</span></div>
+      <div class="of">of ${gb(tot).toFixed(0)} GB · ${gb(used).toFixed(0)} GB used</div>
+    </div>
+    <div class="bar" role="img" aria-label="Disk usage">${segs.map((s) => `<div style="width:${(s[1] / tot * 100).toFixed(2)}%;background:${s[2]}" title="${esc(s[0])} ${fmt(s[1])}"></div>`).join('')}</div>
+    <div class="legend">${segs.map((s) => `<span><i class="sw" style="background:${s[2]}"></i>${esc(s[0])} ${fmt(s[1])}</span>`).join('')}</div>
+  </div>`;
+}
+
+function systemCard() {
+  const r = S.report;
+  if (!r) return '';
+  const swap = fmt(r.temp.swap);
+  if (r.system.update_staged) {
+    const name = r.system.update_title || 'A macOS update';
+    const held = r.system.held ? `It's holding about ${fmt(r.system.held)} until you install it. ` : '';
+    return `<div class="card green"><div style="flex:1"><div class="t">${esc(name)} is ready to install</div>
+      <div class="d">${held}Restarting also clears ${swap} of swap.</div></div>
+      <button class="btn green" data-a="softwareUpdate">Install &amp; restart</button></div>`;
+  }
+  if (r.reboot_due) {
+    const t = r.temp.swap + r.temp.tmp + r.temp.user_temp;
+    return `<div class="card plain"><div style="flex:1"><div class="t">A restart would free ${fmt(t)}</div>
+      <div class="d">Swap and temp files only clear when your Mac restarts. Up ${r.temp.uptime_days} days.</div></div></div>`;
+  }
+  return '';
+}
+
+function catSub(c) {
+  const nSel = c.items.filter((i) => S.sel[i.id]).length;
+  if (nSel) return [`${nSel} selected`, 'sel'];
+  if (c.id === 'worktrees') {
+    const remote = c.items.filter((i) => i.extra.local_only || i.extra.unpushed).length;
+    const dirty = c.items.filter((i) => i.extra.dirty).length;
+    if (remote) return [`${remote} with commits not on GitHub`, 'warn'];
+    if (dirty) return [`${dirty} with uncommitted changes`, 'warn'];
+  }
+  if (c.info_only) {
+    const other = c.items.filter((i) => i.flagged).length;
+    if (other) return [`${other} for other Xcode versions`, 'warn'];
+  }
+  const rec = c.items.filter((i) => i.recommended).length;
+  if (rec) return [`${rec} recommended`, ''];
+  return [`${c.items.length} ${c.items.length === 1 ? 'item' : 'items'}`, ''];
+}
+
+function catView(c) {
+  const open = S.open === c.id;
+  const [sub, subCls] = catSub(c);
+  let body = '';
+  if (open) {
+    body = `<div class="items">${c.items.map((i) => itemView(i, c)).join('')}
+      ${c.info_only ? `<div class="hint">macOS protects these, so they're removed in Xcode › Settings › Components. Ones Xcode doesn't list are removed by macOS when space runs low. <button data-a="openXcode">Open Xcode</button></div>` : ''}</div>`;
+  }
+  return `<div class="cat ${open ? 'open' : ''}">
+    <button class="cat-row" data-a="toggle" data-id="${c.id}" aria-expanded="${open}">
+      ${icon(c.icon, 18)}
+      <span class="cat-txt"><b>${esc(c.title)}</b><span class="sub ${subCls}">${esc(sub)}</span></span>
+      <span class="tot"><i class="dot" style="background:${dotColor(c.total)}" title="${dotLabel(c.total)}"></i>${fmt(c.total)}</span>
+      ${icon(open ? 'chevron-down' : 'chevron-right', 14, 'chev')}
+    </button>${body}</div>`;
+}
+
+function itemView(i, c) {
+  const box = c.info_only ? '' : `<input type="checkbox" data-a="pick" data-id="${esc(i.id)}" ${S.sel[i.id] ? 'checked' : ''} aria-label="Select ${esc(i.label)}">`;
+  return `<label class="item">${box}
+    <span class="item-txt"><span class="l">${esc(i.label)}${i.recommended ? '<span class="tag">Recommended</span>' : ''}</span>
+      ${i.note ? `<span class="n ${i.warn ? 'warn' : ''}">${esc(i.note)}</span>` : ''}</span>
+    <span class="size">${fmt(i.size)}</span>
+    <button class="reveal" data-a="reveal" data-path="${esc(i.path)}" aria-label="Show in Finder" title="Show in Finder">${icon('search', 13)}</button>
+  </label>`;
+}
+
+function listView() {
+  if (!S.report) {
+    if (!S.scanning) return `<div class="empty">Not scanned yet.<br><button class="btn soft" data-a="scan" style="margin-top:10px">Scan now</button></div>`;
+    const sk = [['52%', '34%'], ['64%', '40%'], ['46%', '30%'], ['58%', '44%'], ['40%', '28%'], ['54%', '36%']];
+    return `<div class="scan-note"><div style="display:flex;justify-content:space-between"><span class="label">Reclaimable</span><span class="label">Scanning…</span></div>
+      <div class="prog"><div></div></div>
+      <span class="sub" style="font-size:12px;line-height:1.4">Checking DerivedData, simulators, worktrees, caches and Downloads. Usually under a minute; free space above is already live.</span></div>
+      <div class="list" style="padding:0 16px;display:flex;flex-direction:column;gap:14px">${sk.map((w) => `<div style="display:flex;align-items:center;gap:10px;padding:4px 2px">
+        <div style="flex:1;display:flex;flex-direction:column;gap:6px"><div class="sk" style="width:${w[0]};height:11px"></div><div class="sk" style="width:${w[1]};height:9px"></div></div>
+        <div class="sk" style="width:46px;height:11px"></div></div>`).join('')}</div>`;
+  }
+  const cats = categories();
+  const reclaim = total(cats.filter((c) => !c.info_only).flatMap((c) => c.items));
+  const rec = allItems().filter((i) => i.recommended && !i.info);
+  const label = isStale() ? `Reclaimable · as of ${ago(S.report.scanned_at)}` : 'Reclaimable';
+  const recBtn = rec.length ? `<button class="btn soft" data-a="recommended" style="display:flex;align-items:center;gap:6px">${icon('sparkles', 13)}Clean recommended · ${fmt(total(rec))}</button>` : '';
+  if (!cats.length) return `<div class="sect"><span class="label">${label}</span></div><div class="empty">Nothing to clean up right now.</div>`;
+  return `<div class="sect"><span class="label">${label} · ${fmt(reclaim)}</span>${recBtn}</div>
+    <div class="list">${cats.map(catView).join('')}</div>`;
+}
+
+function footer() {
+  const sel = selected();
+  if (S.busy) return `<div class="foot"><span class="st">Cleaning up…</span></div>`;
+  if (sel.length) {
+    return `<div class="foot"><span class="st" style="color:var(--text2)">${sel.length} selected · ${fmt(total(sel))}</span>
+      <button class="btn ghost" data-a="clear">Clear</button>
+      <button class="btn blue" data-a="confirm">${sel.every((i) => i.action === 'trash') ? 'Move to Trash' : 'Remove'}…</button></div>`;
+  }
+  const trash = S.report && S.report.trash != null ? ` · <button data-a="openTrash">Trash ${fmt(S.report.trash)}</button>` : '';
+  let st;
+  if (S.scanning) st = `<span class="st">Scanning…${trash}</span>`;
+  else if (isStale()) st = `<span class="st stale">${icon('triangle-alert', 14)}Last scan ${ago(S.report.scanned_at)} · may be out of date</span>`;
+  else if (S.report) st = `<span class="st">Scanned ${ago(S.report.scanned_at)}${trash}</span>`;
+  else st = '<span class="st"></span>';
+  const blue = isStale() && !S.scanning;
+  return `<div class="foot">${st}<button class="btn ${blue ? 'blue' : 'quiet'}" data-a="scan" ${S.scanning ? 'disabled' : ''} style="display:flex;align-items:center;gap:6px">${icon('refresh-cw', 13)}Rescan</button></div>`;
+}
+
+function mainView() {
+  const upd = S.update ? `<div class="upd">${icon('arrow-up', 15)}<span>A new version of Disk Space is available</span><button class="btn blue" data-a="installUpdate">Install Update</button></div>` : '';
+  return header() + systemCard() + listView() + footer() + upd;
+}
+
+function onboardingView() {
+  const fda = S.perms.fda;
+  const folderMode = S.mode === 'folders';
+  const chips = ['Downloads', 'Trash'].concat(S.externalRoots ? ['External drives'] : []);
+  const card = (o) => `<div class="ob-card ${o.done ? 'done' : ''}">
+    <div class="ob-row"><span class="ob-ic" style="background:${o.done ? 'var(--green)' : o.tint + '26'};color:${o.done ? '#04200b' : o.tint}">${icon(o.done ? 'check' : o.icon, 18)}</span>
+      <span><b>${o.title}</b><span class="d">${o.desc}</span></span></div>
+    ${o.chips ? `<div class="chips ${o.done ? 'on' : ''}">${o.chips.map((c) => `<span>${o.done ? '✓ ' : ''}${c}</span>`).join('')}</div>` : ''}
+    <div class="ob-act"><span class="s">${o.done ? 'All set' : o.skipped ? '<span style="color:var(--text3)">Skipped. No problem, we\'ll leave it out.</span>' : ''}</span>
+      ${!o.done && !o.skipped ? `<button class="btn ghost" data-a="skip" data-key="${o.key}">Not now</button><button class="btn blue pill" data-a="${o.action}">${o.cta}</button>` : ''}</div></div>`;
+  const first = folderMode
+    ? card({ key: 'folders', icon: 'download', tint: '#0a84ff', title: 'Allow folder by folder', done: S.perms.downloads, skipped: S.skipped.folders,
+        desc: `Disk Space will open each folder now, so macOS shows its pop-ups one after another. Click Allow on each and they won't come back. The Trash size still needs the one switch.`,
+        chips: ['Downloads'].concat(S.externalRoots ? ['External drives'] : []), cta: 'Show the pop-ups', action: 'askFolders' })
+    : card({ key: 'fda', icon: 'hard-drive', tint: '#ff9f0a', title: 'Let it see every folder', done: fda, skipped: S.skipped.fda,
+        desc: `Turn on Full Disk Access once and macOS stops asking about each folder. We'll open the right page in System Settings; flip the switch next to Disk Space.`,
+        chips, cta: 'Open Settings', action: 'openFDA' });
+  const login = card({ key: 'login', icon: 'power', tint: '#bf5af2', title: 'Start with your Mac', done: S.loginItem, skipped: S.skipped.login,
+    desc: 'Keeps your free space up in the menu bar, even after a restart.', cta: 'Turn on', action: 'enableLogin' });
+  const answered = (fda || S.perms.downloads || S.skipped.fda || S.skipped.folders) && (S.loginItem || S.skipped.login);
+  return `<div class="ob">
+    <div class="ob-head"><div class="ob-logo">${icon('hard-drive', 32)}<span class="spark">${icon('sparkles', 15)}</span></div>
+      <h1>Welcome to Disk Space</h1>
+      <p>macOS asks before an app looks in your folders. One switch in System Settings covers all of them, so you only get asked once.</p></div>
+    <div class="ob-cards">${first}${login}
+      <button class="link" data-a="mode">${folderMode ? 'Use the one switch instead' : 'Rather allow folder by folder?'}</button>
+      <p class="small">Everything stays on your Mac. Disk Space only looks at sizes and dates, and nothing goes to the Trash unless you say so.</p></div>
+    <div class="ob-foot"><button class="btn ${answered ? 'blue' : 'quiet'}" data-a="finish">${answered ? "Let's go" : 'Start scanning'}</button>
+      <span class="small">You can change any of this later in System Settings</span></div></div>`;
+}
+
+// --- confirm sheet + results ----------------------------------------------
+function renderModal() {
+  const m = document.getElementById('modal');
+  if (!S.confirm) { m.hidden = true; m.innerHTML = ''; return; }
+  const items = S.confirm;
+  const perm = items.filter((i) => i.action === 'permanent');
+  const remote = items.filter((i) => i.extra && (i.extra.local_only || i.extra.unpushed));
+  const dirty = items.filter((i) => i.extra && i.extra.dirty);
+  const notes = [];
+  if (perm.length) notes.push(`${perm.length} can't go to the Trash and are removed for good (${perm.map((i) => esc(i.label)).slice(0, 3).join(', ')}${perm.length > 3 ? '…' : ''}). Xcode and package managers download them again if needed.`);
+  if (remote.length) notes.push(`${remote.length} worktree${remote.length > 1 ? 's have' : ' has'} commits that aren't on GitHub. The branch stays in the repo, but only on this Mac.`);
+  if (dirty.length) notes.push(`${dirty.length} worktree${dirty.length > 1 ? 's have' : ' has'} uncommitted changes; they go to the Trash with the folder.`);
+  const trashN = items.length - perm.length;
+  m.hidden = false;
+  m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Confirm cleanup">
+    <h2>Remove ${items.length} item${items.length > 1 ? 's' : ''} (${fmt(total(items))})?</h2>
+    <ul>${items.slice(0, 15).map((i) => `<li>${esc(i.label)} · ${fmt(i.size)}</li>`).join('')}${items.length > 15 ? `<li>…and ${items.length - 15} more</li>` : ''}</ul>
+    ${trashN ? `<div class="small" style="text-align:left">${trashN} go${trashN === 1 ? 'es' : ''} to the Trash. Put Back works until you empty it.</div>` : ''}
+    ${notes.map((n) => `<div class="warn">${n}</div>`).join('')}
+    <div class="row"><button class="btn quiet" data-a="cancel">Cancel</button><button class="btn blue" data-a="doRemove">Remove</button></div></div>`;
+}
+
+let toastTimer;
+function showResults(results) {
+  const ok = results.filter((r) => r.ok), bad = results.filter((r) => !r.ok);
+  const t = document.getElementById('toast');
+  t.innerHTML = `${ok.length ? `Cleaned up ${ok.length} item${ok.length > 1 ? 's' : ''}.` : ''}${bad.length ? `<div style="color:var(--amber);margin-top:4px">${bad.map((r) => `${esc(r.label)}: ${esc(r.error || 'failed')}`).join('<br>')}</div>` : ''}`;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, bad.length ? 9000 : 4000);
+  S.sel = {};
+  S.busy = false;
+}
+
+// --- events ----------------------------------------------------------------
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-a]');
+  if (!el || el.tagName === 'INPUT') return;
+  const a = el.dataset.a;
+  if (a === 'reveal') { e.preventDefault(); send('reveal', { path: el.dataset.path }); return; }
+  switch (a) {
+    case 'toggle': S.open = S.open === el.dataset.id ? null : el.dataset.id; break;
+    case 'scan': send('scan'); break;
+    case 'recommended':
+      allItems().filter((i) => i.recommended && !i.info).forEach((i) => { S.sel[i.id] = true; });
+      S.open = null; break;
+    case 'clear': S.sel = {}; break;
+    case 'confirm': S.confirm = selected(); break;
+    case 'cancel': S.confirm = null; break;
+    case 'doRemove':
+      send('act', { items: S.confirm.map((i) => ({ id: i.id, kind: i.kind, path: i.path, label: i.label, extra: i.extra })) });
+      S.confirm = null; S.busy = true; break;
+    case 'openTrash': send('openTrash'); return;
+    case 'openXcode': send('openApp', { name: 'Xcode' }); return;
+    case 'softwareUpdate': send('open', { url: 'x-apple.systempreferences:com.apple.Software-Update-Settings.extension' }); return;
+    case 'installUpdate': send('installUpdate'); return;
+    case 'openFDA': send('openFDA'); return;
+    case 'askFolders': send('askFolders'); return;
+    case 'enableLogin': send('enableLogin'); return;
+    case 'skip': S.skipped[el.dataset.key] = true; send('skip', { key: el.dataset.key }); break;
+    case 'mode': S.mode = S.mode === 'fda' ? 'folders' : 'fda'; break;
+    case 'finish': S.onboarded = true; send('finishOnboarding'); break;
+    default: return;
+  }
+  render();
+});
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.dataset.a !== 'pick') return;
+  if (el.checked) S.sel[el.dataset.id] = true; else delete S.sel[el.dataset.id];
+  render();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.confirm) { S.confirm = null; render(); } });
+setInterval(() => { if (S.onboarded && S.report) render(); }, 60000);  // keep "x min ago" fresh
+
+render();
+send('ready');

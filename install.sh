@@ -1,17 +1,23 @@
 #!/bin/bash
-# Build "Disk Space.app" (a small launcher around disk_space.py) and install the
-# LaunchAgent that starts it at login. Re-run after changing launcher/ or moving the repo.
+# Build "Disk Space.app" (app/DiskSpace.swift: menu bar item + web popover from web/,
+# scans via backend.py on the system Python) and install the LaunchAgent that starts it
+# at login. Re-run after changing app/ or moving the repo.
+#
+#   ./install.sh            build, install the login agent, restart
+#   ./install.sh --preview  build a copy to build/preview/ and open it, leaving the
+#                           installed app and login agent alone
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
-APP="$REPO/build/Disk Space.app"
 LABEL="com.diskspace.menubar"
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
+PREVIEW=0
+[ "${1:-}" = "--preview" ] && PREVIEW=1
+if [ $PREVIEW = 1 ]; then APP="$REPO/build/preview/Disk Space.app"; else APP="$REPO/build/Disk Space.app"; fi
 
 echo "Building $APP"
-rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-swiftc -O -o "$APP/Contents/MacOS/DiskSpace" "$REPO/launcher/main.swift"
+swiftc -O -o "$APP/Contents/MacOS/DiskSpace" "$REPO/app/DiskSpace.swift"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -44,11 +50,16 @@ else
     echo "Signed ad-hoc: macOS will ask for permissions again after each rebuild"
 fi
 
+if [ $PREVIEW = 1 ]; then
+    pkill -f "build/preview/Disk Space.app" 2>/dev/null || true
+    open "$APP"
+    echo "Opened the preview. Quit it from Activity Monitor or: pkill -f 'build/preview/Disk Space.app'"
+    exit 0
+fi
+
 sed -e "s|__APP__|$APP/Contents/MacOS/DiskSpace|" -e "s|__REPO__|$REPO|" -e "s|__HOME__|$HOME|g" \
     "$REPO/$LABEL.plist" > "$AGENT"
 echo "Installed $AGENT"
 
 "$REPO/restart_service.sh"
 echo ""
-echo "To show Trash size: System Settings > Privacy & Security > Full Disk Access > +"
-echo "  and add: $APP"
