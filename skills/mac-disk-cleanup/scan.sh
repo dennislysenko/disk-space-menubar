@@ -83,10 +83,12 @@ try: devs = json.load(open(sys.argv[1])).get("devices", {})
 except Exception: devs = {}
 for rid, r in json.load(sys.stdin).items():
     ver = r.get("version", "?")
-    key = "iOS-" + ver.replace(".", "-")
-    n = sum(len(v) for k, v in devs.items() if k.endswith(key))
+    ident = r.get("runtimeIdentifier") or ("com.apple.CoreSimulator.SimRuntime.iOS-" + ver.replace(".", "-"))
+    n = len(devs.get(ident, []))
+    extra = ident.split(".")[-1]
+    extra = "" if extra == "iOS-" + ver.replace(".", "-") else ", device-specific: " + extra
     last = (r.get("lastUsedAt") or "")[:10] or "never recorded"
-    print("%d\t%s\tiOS %s (%s): %d simulators, last used %s; xcrun simctl runtime delete %s (permanent)" % (r.get("sizeBytes", 0) // 1024, rid, ver, r.get("build", "?"), n, last, rid))
+    print("%d\t%s\tiOS %s (%s%s): %d simulators, last used %s; xcrun simctl runtime delete %s (permanent)" % (r.get("sizeBytes", 0) // 1024, rid, ver, r.get("build", "?"), extra, n, last, rid))
 ' "$DEVJSON" 2>/dev/null | while IFS=$'\t' read -r k id note; do emit "$k" SimRuntime "$id" "$note"; done
   rm -f "$DEVJSON"
 fi

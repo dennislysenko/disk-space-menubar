@@ -54,6 +54,7 @@ All scripts sit next to this SKILL.md, in this skill's base directory (`$SKILL` 
 - **SimLeftovers**: frequent reinstalls on the same simulator; `xcrun simctl erase <udid>` when it's not in use (keeps the UDID, unlike `delete`).
 - **XcodeExportTemp**: archive exports/uploads; harmless to clear after each release.
 - **Simulator runtime downloads** (~8 GB each): installing a new Xcode/iOS runtime while old ones stay.
+- **Staged macOS update** (~15–20 GB that du can't see): a downloaded-but-not-installed update grows the Preboot, System and Recovery volumes. When a drop doesn't show up in folder sizes, compare `diskutil apfs list` "Capacity Consumed" per volume and check `softwareupdate --list`. Fix: install the update and restart, which also clears swap (54 → 17 → 63 GiB in one real case).
 
 ## What is safe (regenerates)
 
@@ -69,7 +70,7 @@ All scripts sit next to this SKILL.md, in this skill's base directory (`$SKILL` 
 ## Your call (ask, explain trade-off)
 
 - **Python venvs** (`.venv`, `venv`, `.venv-*`): rebuildable only if a lockfile/requirements file pins versions. If none: `<venv>/bin/pip freeze > requirements-<name>.txt` first. If a LaunchAgent with KeepAlive runs from it, `launchctl bootout gui/$(id -u)/<label>` first (keep the plist), or launchd will relaunch a missing Python in a loop. Offer to write the rebuild + re-enable commands into the project's CLAUDE.md.
-- **Simulator runtimes** (`xcrun simctl runtime list -j`: `lastUsedAt`, plus how many devices use each). Ask why an old one is kept: often it's the only OS where an app works (OS-specific bugs) or the oldest supported iOS. Delete with `xcrun simctl runtime delete <id>` (permanent; re-download with `xcodebuild -downloadPlatform iOS`). Afterwards run `xcrun simctl delete unavailable` and tell the user agents need new simulators (old UDIDs stop working).
+- **Simulator runtimes** (`xcrun simctl runtime list -j`: `lastUsedAt`, plus how many devices use each). Ask why an old one is kept: often it's the only OS where an app works (OS-specific bugs) or the oldest supported iOS. Delete with `xcrun simctl runtime delete <id>` (permanent; re-download with `xcodebuild -downloadPlatform iOS -buildVersion <build>`; a bare `-downloadPlatform iOS` can also pull a ~8 GB device-specific runtime, e.g. `iOS-27-2-iPhone19-4` for iPhone Duo, plus an auto-created simulator for it). A runtime whose identifier ends in a device name only serves that one device: report it separately. Afterwards run `xcrun simctl delete unavailable` and tell the user agents need new simulators (old UDIDs stop working).
 - **Idle simulators**: name differs from its device type = someone's QA simulator; ask. `erase` keeps the UDID, `delete` doesn't.
 - **Xcode archives**: hold dSYMs. Older builds of the same version are usually safe; the only archive of a shipped version is not, unless the crash reporter already has its dSYMs.
 - **Git worktrees**: only clean ones whose branch is merged or pushed. Show branch, size, uncommitted-file count.
