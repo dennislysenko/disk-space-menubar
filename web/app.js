@@ -4,7 +4,7 @@
 const S = {
   onboarded: true, perms: { fda: false, downloads: false }, externalRoots: false, loginItem: true,
   skipped: {}, mode: 'fda', free: null, total: null, report: null, scanning: false,
-  update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0,
+  update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0, excluded: [], askExclude: null,
 };
 const STALE_SECONDS = 60 * 60;
 const PALETTE = ['#0a84ff', '#5e5ce6', '#ff9f0a', '#32d74b', '#bf5af2', '#64d2ff', '#ff375f', '#ffd60a', '#ac8e68'];
@@ -71,6 +71,8 @@ function shortLabel(i) {
   if (i.kind === 'build_dir') return `${parts[parts.length - 2] || last}/${last}`;
   return i.label;
 }
+// Recommended by the scan and not excluded by you (excluded ids are kept by the app)
+const isRec = (i) => i.recommended && !S.excluded.includes(i.id);
 const isStale = () => S.report && Date.now() / 1000 - S.report.scanned_at > STALE_SECONDS;
 
 // --- views ---------------------------------------------------------------
@@ -137,7 +139,7 @@ function catSub(c) {
     const other = c.items.filter((i) => i.flagged).length;
     if (other) return [`${other} for other Xcode versions`, 'warn'];
   }
-  const rec = c.items.filter((i) => i.recommended).length;
+  const rec = c.items.filter(isRec).length;
   if (rec) return [`${rec} recommended`, ''];
   return [`${c.items.length} ${c.items.length === 1 ? 'item' : 'items'}`, ''];
 }
@@ -162,7 +164,8 @@ function catView(c) {
 function itemView(i, c) {
   const box = c.info_only ? '' : `<input type="checkbox" data-a="pick" data-id="${esc(i.id)}" ${S.sel[i.id] ? 'checked' : ''} aria-label="Select ${esc(i.label)}">`;
   return `<label class="item">${box}
-    <span class="item-txt"><span class="l">${esc(i.label)}${i.recommended ? '<span class="tag">Recommended</span>' : ''}</span>
+    <span class="item-txt"><span class="l">${esc(i.label)}${isRec(i) ? '<span class="tag">Recommended</span>' : ''}</span>
+      ${S.excluded.includes(i.id) ? `<span class="n">Excluded from recommended · <button class="inline-link" data-a="include" data-id="${esc(i.id)}">Undo</button></span>` : ''}
       ${i.note ? `<span class="n ${i.warn ? 'warn' : ''}">${esc(i.note)}</span>` : ''}</span>
     <span class="size">${fmt(i.size)}</span>
     <button class="reveal" data-a="reveal" data-path="${esc(i.path)}" aria-label="Show in Finder" title="Show in Finder">${icon('search', 13)}</button>
@@ -182,7 +185,7 @@ function listView() {
   }
   const cats = categories();
   const reclaim = total(cats.filter((c) => !c.info_only).flatMap((c) => c.items));
-  const rec = allItems().filter((i) => i.recommended && !i.info);
+  const rec = allItems().filter((i) => isRec(i) && !i.info);
   const label = isStale() ? `Reclaimable · as of ${ago(S.report.scanned_at)}` : 'Reclaimable';
   const recBtn = rec.length ? `<button class="btn soft" data-a="recommended" style="display:flex;align-items:center;gap:6px">${icon('sparkles', 13)}Clean recommended · ${fmt(total(rec))}</button>` : '';
   if (!cats.length) return `<div class="sect"><span class="label">${label}</span></div><div class="empty">Nothing to clean up right now.</div>`;
@@ -282,9 +285,13 @@ function renderModal() {
   m.hidden = false;
   m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Confirm cleanup">
     <h2>${items.length ? `Remove ${items.length} item${items.length > 1 ? 's' : ''} · ${fmt(total(items))}` : 'Nothing selected'}</h2>
-    <div class="pick-list">${groups.map(([id, list]) => `<div class="pick-head">${esc(titles[id] || id)}</div>${list.map((i) => `<label class="pick">
+    <div class="pick-list">${groups.map(([id, list]) => `<div class="pick-head">${esc(titles[id] || id)}</div>${list.map((i) => S.askExclude === i.id ? `<div class="pick ask">
+      <span class="pl">Stop recommending ${esc(shortLabel(i))}?</span>
+      <button class="inline-link muted" data-a="cancelExclude">Cancel</button><button class="inline-link" data-a="doExclude" data-id="${esc(i.id)}">Exclude</button></div>`
+    : `<label class="pick">
       <input type="checkbox" data-a="pick" data-id="${esc(i.id)}" ${S.sel[i.id] ? 'checked' : ''} aria-label="${esc(i.label)}">
       <span class="pl" title="${esc(i.path)}">${esc(shortLabel(i))}</span>${i.warn ? icon('triangle-alert', 12, 'pw') : ''}
+      ${isRec(i) ? `<button class="inline-link ex" data-a="askExclude" data-id="${esc(i.id)}">Exclude</button>` : ''}
       <span class="ps">${fmt(i.size)}</span></label>`).join('')}`).join('')}</div>
     <div class="small" style="text-align:left">${where}</div>
     ${notes.map((n) => `<div class="warn">${n}</div>`).join('')}
@@ -328,11 +335,22 @@ document.addEventListener('click', (e) => {
     case 'toggle': S.open = S.open === el.dataset.id ? null : el.dataset.id; break;
     case 'scan': send('scan'); break;
     case 'recommended':
-      allItems().filter((i) => i.recommended && !i.info).forEach((i) => { S.sel[i.id] = true; });
+      allItems().filter((i) => isRec(i) && !i.info).forEach((i) => { S.sel[i.id] = true; });
       S.open = null; break;
     case 'clear': S.sel = {}; break;
     case 'confirm': S.confirm = selected(); break;
-    case 'cancel': S.confirm = null; S.confirmEmpty = false; break;
+    case 'cancel': S.confirm = null; S.confirmEmpty = false; S.askExclude = null; break;
+    case 'askExclude': e.preventDefault(); S.askExclude = el.dataset.id; break;
+    case 'cancelExclude': S.askExclude = null; break;
+    case 'doExclude':
+      S.askExclude = null;
+      delete S.sel[el.dataset.id];
+      if (!S.excluded.includes(el.dataset.id)) S.excluded = [...S.excluded, el.dataset.id];
+      send('exclude', { id: el.dataset.id }); break;
+    case 'include':
+      e.preventDefault();
+      S.excluded = S.excluded.filter((x) => x !== el.dataset.id);
+      send('include', { id: el.dataset.id }); break;
     case 'askEmpty': document.getElementById('toast').hidden = true; S.confirmEmpty = true; break;
     case 'doEmpty': S.confirmEmpty = false; S.busy = true; send('emptyTrash'); break;
     case 'doRemove':

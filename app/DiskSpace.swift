@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     var onboarded: Bool { defaults.bool(forKey: "onboarded") }
+    var excluded: [String] { defaults.stringArray(forKey: "excluded") ?? [] }
 
     /// Opening the app again (Finder, Spotlight, `open`) shows the popover
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -158,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             "loginItem": loginItemInstalled,
             "scanning": scanning,
             "update": updateAvailable,
+            "excluded": excluded,
         ]
         if let (free, total) = freeBytes() { state["free"] = free; state["total"] = total }
         for (k, v) in extra { state[k] = v }
@@ -271,6 +273,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     self.push()
                 }
             }
+        case "exclude", "include":
+            // Items you excluded are never picked by Clean recommended
+            guard let id = body["id"] as? String else { return }
+            var list = excluded.filter { $0 != id }
+            if cmd == "exclude" { list.append(id) }
+            defaults.set(list, forKey: "excluded")
         case "emptyTrash":
             emptyTrash()
         case "enableLogin":
