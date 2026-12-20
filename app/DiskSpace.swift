@@ -135,10 +135,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // MARK: permissions
 
-    /// Full Disk Access can't be queried directly; reading a file only it unlocks is the usual test.
+    /// Full Disk Access can't be queried directly. Listing ~/.Trash works only with it, never
+    /// shows a prompt, and is exactly what the Trash features need. (The usual TCC.db probe
+    /// fails on macOS 27 even with access.)
     var hasFullDiskAccess: Bool {
-        let probe = home + "/Library/Application Support/com.apple.TCC/TCC.db"
-        return FileManager.default.isReadableFile(atPath: probe) && (try? Data(contentsOf: URL(fileURLWithPath: probe), options: .alwaysMapped)) != nil
+        (try? FileManager.default.contentsOfDirectory(atPath: home + "/.Trash")) != nil
     }
 
     /// Scan roots that live on another volume (e.g. ~/dev on an external drive) trigger the
