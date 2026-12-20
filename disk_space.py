@@ -314,7 +314,7 @@ class DiskSpaceApp(rumps.App):
         self._xcode_item = rumps.MenuItem("Xcode components")
         self._temp_item = rumps.MenuItem("Temp & swap")
         self._trash_item = rumps.MenuItem("Trash", callback=self._open_trash)
-        self._update_item = rumps.MenuItem("Update available", callback=self._on_update)
+        self._update_item = rumps.MenuItem("Install Update", callback=self._on_update)
         self._update_info = None
         self._update_pending = False
         self.menu = [
@@ -398,8 +398,7 @@ class DiskSpaceApp(rumps.App):
         self._update_pending = False
         info = self._update_info
         if info and info['available']:
-            n = info['behind']
-            self._update_item.title = f"⬆ Update available ({n} new change{'s' if n != 1 else ''})"
+            self._update_item.title = "Install Update"
             self._update_item.hidden = False
         else:
             self._update_item.hidden = True

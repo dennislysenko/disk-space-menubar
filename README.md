@@ -23,7 +23,7 @@ Device-only simulator runtimes (for example, one that only runs iPhone Duo) are 
 
 ### Updates
 
-Every push to `main` is a release. Every 6 hours the app checks GitHub, and when `main` has new commits an **Update available** item appears. Clicking it lists the changes, then pulls, updates dependencies and restarts. A copy on another branch or with local changes only shows the list.
+Every push to `main` is a release. Every 6 hours the app checks GitHub, and when `main` has new commits an **Install Update** item appears. Clicking it lists the changes, then pulls, updates dependencies and restarts. A copy on another branch or with local changes only shows the list.
 
 ## Install
 
