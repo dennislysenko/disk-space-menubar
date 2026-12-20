@@ -184,7 +184,7 @@ function footer() {
   const sel = selected();
   if (S.busy) return `<div class="foot"><span class="st">Cleaning up…</span></div>`;
   if (sel.length) {
-    return `<div class="foot"><span class="st" style="color:var(--text2)">${sel.length} selected · ${fmt(total(sel))}</span>
+    return `<div class="foot"><span class="st" style="color:var(--text2)">${sel.length} selected · ${fmt(total(sel))} · <button data-a="confirm" style="color:var(--blue-text);text-decoration:none">Edit</button></span>
       <button class="btn ghost" data-a="clear">Clear</button>
       <button class="btn blue" data-a="confirm">${sel.every((i) => i.action === 'trash') ? 'Move to Trash' : 'Remove'}…</button></div>`;
   }
@@ -251,22 +251,30 @@ function renderModal() {
     return;
   }
   if (!S.confirm) { m.hidden = true; m.innerHTML = ''; return; }
-  const items = S.confirm;
+  const shown = S.confirm;  // everything that was selected when the sheet opened, checked or not
+  const items = shown.filter((i) => S.sel[i.id]);
+  const prevList = m.querySelector('.pick-list');
+  const scroll = prevList ? prevList.scrollTop : 0;
   const perm = items.filter((i) => i.action === 'permanent');
   const remote = items.filter((i) => i.extra && (i.extra.local_only || i.extra.unpushed));
   const dirty = items.filter((i) => i.extra && i.extra.dirty);
   const notes = [];
-  if (perm.length) notes.push(`${perm.length} can't go to the Trash and are removed for good (${perm.map((i) => esc(i.label)).slice(0, 3).join(', ')}${perm.length > 3 ? '…' : ''}). Xcode and package managers download them again if needed.`);
+  if (perm.length) notes.push(`${perm.length === 1 ? "1 can't go to the Trash and is" : `${perm.length} can't go to the Trash and are`} removed for good (${perm.map((i) => esc(i.label)).slice(0, 3).join(', ')}${perm.length > 3 ? '…' : ''}). Xcode and package managers download them again if needed.`);
   if (remote.length) notes.push(`${remote.length} worktree${remote.length > 1 ? 's have' : ' has'} commits that aren't on GitHub. The branch stays in the repo, but only on this Mac.`);
   if (dirty.length) notes.push(`${dirty.length} worktree${dirty.length > 1 ? 's have' : ' has'} uncommitted changes; they go to the Trash with the folder.`);
   const trashN = items.length - perm.length;
   m.hidden = false;
   m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Confirm cleanup">
-    <h2>Remove ${items.length} item${items.length > 1 ? 's' : ''} (${fmt(total(items))})?</h2>
-    <ul>${items.slice(0, 15).map((i) => `<li>${esc(i.label)} · ${fmt(i.size)}</li>`).join('')}${items.length > 15 ? `<li>…and ${items.length - 15} more</li>` : ''}</ul>
+    <h2>${items.length ? `Remove ${items.length} item${items.length > 1 ? 's' : ''} (${fmt(total(items))})?` : 'Nothing selected'}</h2>
+    <div class="pick-list">${shown.map((i) => `<label class="item">
+      <input type="checkbox" data-a="pick" data-id="${esc(i.id)}" ${S.sel[i.id] ? 'checked' : ''} aria-label="${esc(i.label)}">
+      <span class="item-txt"><span class="l">${esc(i.label)}</span>${i.note ? `<span class="n ${i.warn ? 'warn' : ''}">${esc(i.note)}</span>` : ''}</span>
+      <span class="size">${fmt(i.size)}</span></label>`).join('')}</div>
     ${trashN ? `<div class="small" style="text-align:left">${trashN} go${trashN === 1 ? 'es' : ''} to the Trash. Put Back works until you empty it.</div>` : ''}
     ${notes.map((n) => `<div class="warn">${n}</div>`).join('')}
-    <div class="row"><button class="btn quiet" data-a="cancel">Cancel</button><button class="btn blue" data-a="doRemove">Remove</button></div></div>`;
+    <div class="row"><button class="btn quiet" data-a="cancel">Cancel</button><button class="btn blue" data-a="doRemove" ${items.length ? '' : 'disabled'}>Remove</button></div></div>`;
+  const list = m.querySelector('.pick-list');
+  if (list) list.scrollTop = scroll;
 }
 
 let toastTimer;
@@ -312,7 +320,8 @@ document.addEventListener('click', (e) => {
     case 'askEmpty': document.getElementById('toast').hidden = true; S.confirmEmpty = true; break;
     case 'doEmpty': S.confirmEmpty = false; S.busy = true; send('emptyTrash'); break;
     case 'doRemove':
-      send('act', { items: S.confirm.map((i) => ({ id: i.id, kind: i.kind, path: i.path, label: i.label, size: i.size, action: i.action, extra: i.extra })) });
+      send('act', { items: S.confirm.filter((i) => S.sel[i.id]).map((i) => ({ id: i.id, kind: i.kind, path: i.path, label: i.label, size: i.size, action: i.action, extra: i.extra })) });
+      if (!S.confirm.some((i) => S.sel[i.id])) return;
       S.confirm = null; S.busy = true; break;
     case 'openTrash': send('openTrash'); return;
     case 'openXcode': send('openApp', { name: 'Xcode' }); return;
