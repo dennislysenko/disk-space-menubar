@@ -29,8 +29,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature: privacy grants stick to it, so a rebuild needs a fresh grant
-codesign --force --sign - "$APP"
+# macOS ties privacy grants (Full Disk Access, Downloads) to the app's signature. An ad-hoc
+# signature changes on every build, so each rebuild asks again. A real signing identity keeps
+# grants across rebuilds: put its name in .sign-identity (gitignored) or DISK_SPACE_SIGN_IDENTITY,
+# e.g. "Apple Development: Jane Doe (AB12CD34EF)" from `security find-identity -v -p codesigning`.
+IDENTITY="${DISK_SPACE_SIGN_IDENTITY:-}"
+[ -z "$IDENTITY" ] && [ -f "$REPO/.sign-identity" ] && IDENTITY="$(head -n1 "$REPO/.sign-identity")"
+if [ -n "$IDENTITY" ] && security find-identity -v -p codesigning | grep -qF "\"$IDENTITY\""; then
+    codesign --force --sign "$IDENTITY" "$APP"
+    echo "Signed with $IDENTITY"
+else
+    [ -n "$IDENTITY" ] && echo "Signing identity not found in this keychain: $IDENTITY (using ad-hoc)"
+    codesign --force --sign - "$APP"
+    echo "Signed ad-hoc: macOS will ask for permissions again after each rebuild"
+fi
 
 sed -e "s|__APP__|$APP/Contents/MacOS/DiskSpace|" -e "s|__REPO__|$REPO|" -e "s|__HOME__|$HOME|g" \
     "$REPO/$LABEL.plist" > "$AGENT"

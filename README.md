@@ -43,7 +43,7 @@ venv/bin/python disk_space.py
 ./install.sh
 ```
 
-This builds `build/Disk Space.app`, a small launcher that runs `disk_space.py`, and installs a LaunchAgent for it. To let the menu show how much is in the Trash, add `build/Disk Space.app` under System Settings › Privacy & Security › Full Disk Access. The permission belongs to that app only, not to Python. Rebuilding the app (re-running `install.sh`) needs the permission granted again.
+This builds `build/Disk Space.app`, a small launcher that runs `disk_space.py`, and installs a LaunchAgent for it. To let the menu show how much is in the Trash, add `build/Disk Space.app` under System Settings › Privacy & Security › Full Disk Access. The permission belongs to that app only, not to Python. With the default ad-hoc signature, rebuilding the app (re-running `install.sh`) needs the permission granted again. To keep it across rebuilds, put a code-signing identity from `security find-identity -v -p codesigning` (for example an Apple Development certificate) in a `.sign-identity` file next to `install.sh`.
 
 Restart after changes:
 
