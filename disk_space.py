@@ -13,10 +13,13 @@ from AppKit import (
 from Foundation import NSURL, NSFileManager, NSObject
 import objc
 
+import updater
 import watchers
 
 # The cleanup scan walks ~/dev and runs du, so it runs off the main thread
 SCAN_INTERVAL_SECONDS = 15 * 60
+# How often to ask GitHub whether main has new commits
+UPDATE_CHECK_SECONDS = 6 * 3600
 # Title gets a "•" once this much is reclaimable, and "↻" when a reboot would help
 CLEANABLE_BADGE_BYTES = 5_000_000_000
 # The Trash row shows once it holds this much (it counts toward the "•" badge too)
@@ -308,8 +311,12 @@ class DiskSpaceApp(rumps.App):
         self._unallocated_item = rumps.MenuItem("")
         self._cleanup_header = rumps.MenuItem("Cleanup: scanning…")
         self._section_items = {attr: rumps.MenuItem(title) for title, attr, _ in SECTIONS}
+        self._xcode_item = rumps.MenuItem("Xcode components")
         self._temp_item = rumps.MenuItem("Temp & swap")
         self._trash_item = rumps.MenuItem("Trash", callback=self._open_trash)
+        self._update_item = rumps.MenuItem("Update available", callback=self._on_update)
+        self._update_info = None
+        self._update_pending = False
         self.menu = [
             self._total_item,
             self._used_item,
@@ -318,13 +325,16 @@ class DiskSpaceApp(rumps.App):
             None,
             self._cleanup_header,
             *self._section_items.values(),
+            self._xcode_item,
             self._temp_item,
             self._trash_item,
             rumps.MenuItem("Rescan now", callback=self._rescan),
             None,
+            self._update_item,
             rumps.MenuItem("Quit", callback=rumps.quit_application),
         ]
-        for item in (*self._section_items.values(), self._temp_item, self._trash_item):
+        for item in (*self._section_items.values(), self._xcode_item, self._temp_item,
+                     self._trash_item, self._update_item):
             item.hidden = True
         if info:
             self._update_menu_items(*info)
@@ -336,7 +346,7 @@ class DiskSpaceApp(rumps.App):
         if self._report:
             if self._report.cleanable_bytes + (self._report.trash_bytes or 0) >= CLEANABLE_BADGE_BYTES:
                 badge += " •"
-            if self._report.temp.reboot_due:
+            if self._report.reboot_due:
                 badge += " ↻"
         return f" {self._available:.0f}GB{badge}"
 
@@ -368,6 +378,51 @@ class DiskSpaceApp(rumps.App):
         self._report, self._pending_report = self._pending_report, None
         self._render_report()
         self.title = self._compose_title()
+
+    # --- updates from GitHub (every push to main is a release) ---
+
+    @rumps.timer(UPDATE_CHECK_SECONDS)
+    def periodic_update_check(self, _):
+        threading.Thread(target=self._update_worker, daemon=True).start()
+
+    def _update_worker(self):
+        info = updater.check()
+        if info is not None:
+            self._update_info = info
+            self._update_pending = True
+
+    @rumps.timer(3)
+    def apply_update_info(self, _):
+        if not self._update_pending:
+            return
+        self._update_pending = False
+        info = self._update_info
+        if info and info['available']:
+            n = info['behind']
+            self._update_item.title = f"⬆ Update available ({n} new change{'s' if n != 1 else ''})"
+            self._update_item.hidden = False
+        else:
+            self._update_item.hidden = True
+
+    def _on_update(self, _):
+        info = self._update_info
+        if not info or not info['available']:
+            return
+        changes = "\n".join(f"• {c}" for c in info['commits'][:12])
+        if len(info['commits']) > 12:
+            changes += f"\n…and {len(info['commits']) - 12} more"
+        if not info['can_apply']:
+            rumps.alert(title="Update available", message=f"{changes}\n\n{info['why_not']}")
+            return
+        if rumps.alert(title="Update Disk Space?", message=f"{changes}\n\nThe app restarts after updating.",
+                       ok="Update", cancel="Later") != 1:
+            return
+        ok, message = updater.apply()
+        if not ok:
+            rumps.alert(title="Update failed", message=message)
+        else:
+            self._update_item.hidden = True
+            rumps.notification("Disk Space", "Updating", message)
 
     @rumps.timer(SCAN_INTERVAL_SECONDS)
     def periodic_scan(self, _):
@@ -472,13 +527,27 @@ class DiskSpaceApp(rumps.App):
             self._finish_submenu(section)
             section.hidden = not items
 
-        t = report.temp
+        self._render_xcode_assets(report.xcode_assets)
+
+        t, sysv = report.temp, report.system
         if len(self._temp_item):
             self._temp_item.clear()
-        if t.reboot_due:
+        if sysv.update_staged:
+            name = sysv.update_title or "macOS update"
+            held = f"~{fmt_size(sysv.held_bytes)}" if sysv.held_bytes else "space"
+            self._temp_item.title = (f"Install {name} + restart: {held} held"
+                                     f" + {fmt_size(t.reclaimable)} temp & swap")
+        elif report.reboot_due:
             self._temp_item.title = f"Reboot recommended: {fmt_size(t.reclaimable)} in temp & swap"
         else:
             self._temp_item.title = f"Temp & swap: {fmt_size(t.reclaimable)}"
+        if sysv.update_staged:
+            self._temp_item.add(rumps.MenuItem(
+                f"{sysv.update_title or 'A macOS update'} is downloaded and staged on hidden system "
+                f"volumes ({fmt_size(sysv.volume_bytes)}; folder sizes don't show it)"))
+            self._temp_item.add(rumps.MenuItem("Open Software Update…",
+                                               callback=self._open_software_update))
+            self._temp_item.add(None)
         self._add_rows(self._temp_item, 'export_temp', report.export_temp)
         if report.export_temp:
             self._temp_item.add(None)
@@ -497,6 +566,33 @@ class DiskSpaceApp(rumps.App):
             self._trash_item.title = f"Trash: {fmt_size(trash)} · freed when you empty it"
         self._trash_item.hidden = trash is not None and trash < TRASH_SHOW_BYTES
         self._update_cleanup_header()
+
+    def _render_xcode_assets(self, items):
+        """Info rows only: macOS protects these files, so they're removed in Xcode."""
+        menu = self._xcode_item
+        if len(menu):
+            menu.clear()
+        other = [i for i in items if i.flagged]
+        menu.title = f"Xcode components: {fmt_size(sum(i.size for i in items))}"
+        if other:
+            menu.title += f" · {len(other)} for other Xcode versions ({fmt_size(sum(i.size for i in other))})"
+        for item in items:
+            label = f"{item.label} · {fmt_size(item.size)}"
+            if item.note:
+                label += f" · {item.note}"
+            menu.add(rumps.MenuItem(label))
+        if items:
+            menu.add(None)
+            menu.add(rumps.MenuItem("Remove in Xcode → Settings → Components (open Xcode)…",
+                                    callback=self._open_xcode))
+            menu.add(rumps.MenuItem("Ones Xcode doesn't list: macOS removes them when space runs low"))
+        menu.hidden = not other
+
+    def _open_xcode(self, _):
+        subprocess.run(['open', '-a', 'Xcode'])
+
+    def _open_software_update(self, _):
+        subprocess.run(['open', 'x-apple.systempreferences:com.apple.Software-Update-Settings.extension'])
 
     def _open_trash(self, _):
         subprocess.run(['open', os.path.expanduser('~/.Trash')])
@@ -558,6 +654,10 @@ class DiskSpaceApp(rumps.App):
         if dirty:
             listing += (f"\n\n{len(dirty)} worktree(s) have uncommitted changes; they go to the "
                         "Trash with the folder.")
+        local = [i for i in items if i.extra.get('local_only') or i.extra.get('unpushed')]
+        if local:
+            listing += (f"\n\n{len(local)} worktree(s) have commits that aren't on GitHub. The "
+                        "branch stays in the repo, but it exists only on this Mac.")
         if attr in PERMANENT:
             listing += "\n\n" + PERMANENT[attr]
         total = fmt_size(sum(i.size for i in items))

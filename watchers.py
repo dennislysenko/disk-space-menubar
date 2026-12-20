@@ -59,8 +59,20 @@ STALE_DOWNLOAD_DAYS = 30
 STALE_INSTALLER_DAYS = 7
 INSTALLER_EXTS = {'.dmg', '.pkg', '.mpkg', '.xip', '.iso', '.zip', '.tar', '.gz', '.tgz',
                   '.bz2', '.xz', '.7z', '.rar'}
-# Temp + swap at or above this suggests a reboot (both are cleared on boot)
+# Temp + swap (+ a staged macOS update) at or above this suggests a reboot
 REBOOT_RECLAIM_BYTES = 15_000_000_000
+# Downloaded system assets Xcode manages (docs, Metal toolchain, code completion model).
+# System Integrity Protection blocks deleting them directly: Xcode → Settings → Components
+# can delete the ones it lists, and macOS purges the rest when space runs low.
+ASSETS_DIR = '/System/Library/AssetsV2'
+XCODE_ASSETS = {'com_apple_MobileAsset_AppleDeveloperDocumentation': 'Developer docs',
+                'com_apple_MobileAsset_MetalToolchain': 'Metal toolchain',
+                'com_apple_MobileAsset_UAF_FM_CodeLM': 'Predictive code completion model'}
+MIN_XCODE_ASSET_BYTES = 100_000_000
+# A staged macOS update grows these volumes, which folder sizes (du) never see
+SYSTEM_VOLUME_ROLES = ('System', 'Preboot', 'Recovery')
+STATE_FILE = os.path.join(HOME, 'Library/Application Support/DiskSpaceMenubar/state.json')
+UPDATE_CHECK_SECONDS = 6 * 3600
 
 DAY = 86400
 
@@ -69,7 +81,7 @@ DAY = 86400
 class Item:
     """A folder or simulator that looks reclaimable."""
     kind: str            # 'derived_data' | 'archive' | 'simulator' | 'runtime' | 'sim_junk' | 'worktree'
-                         # | 'build_dir' | 'cache' | 'download' | 'export_temp'
+                         # | 'build_dir' | 'cache' | 'download' | 'export_temp' | 'xcode_asset'
     label: str
     path: str
     size: int
@@ -97,6 +109,22 @@ class TempStatus:
 
 
 @dataclass
+class SystemStatus:
+    """Space on the hidden system volumes, and whether a macOS update is staged there."""
+    volume_bytes: int          # System + Preboot + Recovery
+    baseline_bytes: int        # smallest seen with no update staged (0 = not known yet)
+    update_staged: bool        # an os.update "prepare" snapshot exists
+    update_title: str          # e.g. "macOS 27.3", '' if none pending
+
+    @property
+    def held_bytes(self):
+        """Roughly what installing the staged update and restarting gives back."""
+        if not self.update_staged or not self.baseline_bytes:
+            return 0
+        return max(0, self.volume_bytes - self.baseline_bytes)
+
+
+@dataclass
 class Report:
     derived_data: list
     archives: list
@@ -108,9 +136,15 @@ class Report:
     caches: list
     downloads: list
     export_temp: list
+    xcode_assets: list   # Items of kind 'xcode_asset' (removed via Xcode, not by the app)
     temp: TempStatus
+    system: SystemStatus
     trash_bytes: object  # int, or None when macOS denies access to ~/.Trash
     scanned_at: float
+
+    @property
+    def reboot_due(self):
+        return self.temp.reclaimable + self.system.held_bytes >= REBOOT_RECLAIM_BYTES
 
     @property
     def cleanable_bytes(self):
@@ -222,6 +256,17 @@ def _device_type_names():
         return {}
 
 
+def _device_models():
+    """{'iPhone19,4': 'iPhone Duo', ...} from simctl's device types."""
+    try:
+        out = subprocess.run(['xcrun', 'simctl', 'list', 'devicetypes', '--json'],
+                             capture_output=True, text=True, timeout=60).stdout
+        return {t['modelIdentifier']: t['name'] for t in json.loads(out).get('devicetypes', [])
+                if t.get('modelIdentifier')}
+    except Exception:
+        return {}
+
+
 def check_simulators(now):
     """Every shut-down simulator over MIN_SIM_BYTES, plus runtimes.
 
@@ -235,6 +280,7 @@ def check_simulators(now):
     except Exception:
         by_runtime = {}
     type_names = _device_type_names()
+    models = _device_models()
     device_counts = {}
     for runtime_id, devs in by_runtime.items():
         version = runtime_id.rsplit('.', 1)[-1].replace('-', ' ', 1).replace('-', '.')
@@ -280,7 +326,13 @@ def check_simulators(now):
             idle = idle_days(last_ts, now)
             count = device_counts.get(r.get('runtimeIdentifier'), 0)
             used = 'never used' if not last_ts else f'used {idle:.0f}d ago'
-            runtimes.append(Item('runtime', f"Runtime iOS {r.get('version')}", r.get('path', ''),
+            label = f"Runtime iOS {r.get('version')} ({r.get('build', '?')})"
+            # e.g. ...SimRuntime.iOS-27-2-iPhone19-4: a runtime that serves one device model only
+            m = re.search(r'iOS-[\d-]+?-([A-Za-z]+\d+-\d+)$', r.get('runtimeIdentifier') or '')
+            if m:
+                model = m.group(1).replace('-', ',')
+                label += f" · only for {models.get(model, model)}"
+            runtimes.append(Item('runtime', label, r.get('path', ''),
                                  r.get('sizeBytes') or 0, idle, f'{count} devices · {used}',
                                  flagged=False, extra={'identifier': identifier}))
     except Exception:
@@ -382,6 +434,21 @@ def check_sim_junk(now):
     return sorted(items, key=lambda i: -i.size)
 
 
+def _branch_push_state(wt_path):
+    """(local_only, unpushed): whether HEAD's commits exist on no remote branch, and how many
+    commits are ahead of the upstream. Trashing the worktree keeps the branch, but a branch
+    that lives only on this Mac is lost with the Mac."""
+    def git(*args):
+        return subprocess.run(['git', '-C', wt_path, *args], capture_output=True, text=True)
+    if not git('remote').stdout.strip():
+        return True, 0
+    if git('rev-parse', '--abbrev-ref', '@{u}').returncode == 0:
+        ahead = git('rev-list', '--count', '@{u}..HEAD').stdout.strip()
+        return False, int(ahead) if ahead.isdigit() else 0
+    # No upstream: local only unless some remote branch already contains HEAD
+    return not git('branch', '-r', '--contains', 'HEAD').stdout.strip(), 0
+
+
 def check_worktrees(repos, now):
     items = []
     for repo in repos:
@@ -410,9 +477,15 @@ def check_worktrees(repos, now):
             status = subprocess.run(['git', '-C', wt_path, 'status', '--porcelain'],
                                     capture_output=True, text=True).stdout
             dirty = bool(status.strip())
+            local_only, unpushed = _branch_push_state(wt_path)
             note = f'idle {idle:.0f}d' + (', has uncommitted changes' if dirty else '')
+            if local_only:
+                note += ', branch only on this Mac'
+            elif unpushed:
+                note += f', {unpushed} commits not pushed'
             items.append(Item('worktree', f'{repo_label}: {name}', wt_path, du_bytes(wt_path),
-                              idle, note, extra={'repo': repo, 'dirty': dirty}))
+                              idle, note, extra={'repo': repo, 'dirty': dirty,
+                                                 'local_only': local_only, 'unpushed': unpushed}))
     # Longest unused first (folders already gone count as unused forever)
     return sorted(items, key=lambda i: -i.idle_days)
 
@@ -585,6 +658,127 @@ def check_downloads(now):
     return items
 
 
+def _xcode_version():
+    """('27.3', '27C47'): version and build of the selected Xcode, '' when unknown."""
+    contents = os.path.dirname(subprocess.run(['xcode-select', '-p'], capture_output=True,
+                                              text=True).stdout.strip())
+    def read(name, key):
+        try:
+            with open(os.path.join(contents, name), 'rb') as f:
+                return str(plistlib.load(f).get(key, ''))
+        except (OSError, ValueError):
+            return ''
+    return read('Info.plist', 'CFBundleShortVersionString'), read('version.plist', 'ProductBuildVersion')
+
+
+def check_xcode_assets(now):
+    """Docs, Metal toolchains and the code completion model Xcode downloaded. Ones for
+    another Xcode version are flagged. The app can't delete them (System Integrity
+    Protection); the menu points to Xcode → Settings → Components."""
+    current, current_build = _xcode_version()
+    current_mm = '.'.join(current.split('.')[:2])
+    items = []
+    for folder, what in XCODE_ASSETS.items():
+        try:
+            assets = [a for a in os.listdir(os.path.join(ASSETS_DIR, folder)) if a.endswith('.asset')]
+        except OSError:
+            continue
+        for asset in assets:
+            path = os.path.join(ASSETS_DIR, folder, asset)
+            size = du_bytes(path)
+            if size < MIN_XCODE_ASSET_BYTES:
+                continue
+            try:
+                with open(os.path.join(path, 'Info.plist'), 'rb') as f:
+                    props = plistlib.load(f).get('MobileAssetProperties', {})
+            except (OSError, ValueError):
+                props = {}
+            # Docs name their Xcode version; the Metal toolchain names the Xcode build
+            version, build = str(props.get('XcodeVersion', '')), str(props.get('Build', ''))
+            if version:
+                other = bool(current_mm) and '.'.join(version.split('.')[:2]) != current_mm
+                label = f'{what} for Xcode {version}'
+            elif build and 'Metal' in what:
+                other = bool(current_build) and build != current_build
+                label = f'{what} (build {build})'
+            else:
+                other, label = False, what
+            note = 'for another Xcode version' if other else ''
+            items.append(Item('xcode_asset', label, path, size, idle_days(mtime(path), now), note,
+                              flagged=other, extra={'xcode_version': version}))
+    return sorted(items, key=lambda i: (not i.flagged, -i.size))
+
+
+_update_cache = {'checked': 0.0, 'title': ''}
+
+
+def _pending_update_title(now):
+    """'macOS 27.3' if Software Update has one waiting. Asks Apple's servers, so it runs at
+    most every UPDATE_CHECK_SECONDS."""
+    if now - _update_cache['checked'] < UPDATE_CHECK_SECONDS:
+        return _update_cache['title']
+    try:
+        out = subprocess.run(['softwareupdate', '--list'], capture_output=True, text=True,
+                             timeout=120).stdout
+        m = re.search(r'Title: (macOS[^,]*), Version: ([^,]+)', out)
+        title = f'{m.group(1).strip()}' if m else ''
+    except Exception:
+        return _update_cache['title']
+    _update_cache.update(checked=now, title=title)
+    return title
+
+
+def _load_state():
+    try:
+        with open(STATE_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(state):
+    try:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        with open(STATE_FILE, 'w') as f:
+            json.dump(state, f)
+    except OSError:
+        pass
+
+
+def check_system(now):
+    """Size of the System, Preboot and Recovery volumes and whether an update is staged.
+    The baseline is the smallest size seen with nothing staged, saved between runs."""
+    total = 0
+    try:
+        info = plistlib.loads(subprocess.run(['diskutil', 'info', '-plist', '/'],
+                                             capture_output=True).stdout)
+        container = info.get('APFSContainerReference', '')
+        lst = plistlib.loads(subprocess.run(['diskutil', 'apfs', 'list', '-plist', container],
+                                            capture_output=True).stdout)
+        for c in lst.get('Containers', []):
+            for v in c.get('Volumes', []):
+                if any(r in SYSTEM_VOLUME_ROLES for r in v.get('Roles', [])):
+                    total += v.get('CapacityInUse', 0)
+    except Exception:
+        pass
+    staged = False
+    try:
+        snaps = plistlib.loads(subprocess.run(['diskutil', 'apfs', 'listSnapshots', '-plist', '/'],
+                                              capture_output=True).stdout)
+        staged = any('MSUPrepareUpdate' in s.get('SnapshotName', '')
+                     for s in snaps.get('Snapshots', []))
+    except Exception:
+        pass
+    state = _load_state()
+    baseline = state.get('system_baseline_bytes', 0)
+    if total and not staged and (not baseline or total < baseline):
+        baseline = total
+        state['system_baseline_bytes'] = total
+        _save_state(state)
+    title = _pending_update_title(now) if staged else ''
+    return SystemStatus(total, baseline, staged, title)
+
+
 def scan():
     now = time.time()
     repos, build_dirs = walk_projects()
@@ -600,7 +794,9 @@ def scan():
         caches=check_caches(now),
         downloads=check_downloads(now),
         export_temp=check_export_temp(now),
+        xcode_assets=check_xcode_assets(now),
         temp=check_temp(now),
+        system=check_system(now),
         trash_bytes=check_trash(),
         scanned_at=now,
     )
@@ -617,12 +813,17 @@ if __name__ == '__main__':
         print(f'== {title}')
         for i in items:
             print(f'  {gb(i.size):>8}  {"*" if i.flagged else " "} {i.label}  ({i.note})')
-    for title, items in (('Runtimes', report.runtimes), ('Xcode export leftovers', report.export_temp)):
+    for title, items in (('Runtimes', report.runtimes), ('Xcode export leftovers', report.export_temp),
+                         ('Xcode components', report.xcode_assets)):
         print(f'== {title}')
         for i in items:
             print(f'  {gb(i.size):>8}  {"*" if i.flagged else " "} {i.label}  ({i.note})')
     t = report.temp
     print(f'== Temp: /private/tmp {gb(t.tmp_bytes)}, $TMPDIR {gb(t.user_temp_bytes)}, '
           f'swap {gb(t.swap_bytes)}, up {t.uptime_days:.1f}d, reboot due: {t.reboot_due}')
+    s = report.system
+    print(f'== System volumes {gb(s.volume_bytes)} (baseline {gb(s.baseline_bytes)}), '
+          f'update staged: {s.update_staged} {s.update_title}, held {gb(s.held_bytes)}, '
+          f'reboot due: {report.reboot_due}')
     print(f'== Trash: {"no access" if report.trash_bytes is None else gb(report.trash_bytes)}')
     print(f'cleanable {gb(report.cleanable_bytes)}, scan took {time.time() - t0:.1f}s')

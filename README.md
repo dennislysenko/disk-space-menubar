@@ -15,6 +15,16 @@ It's always there, it refreshes every 60 seconds, and it stays out of your way u
 
 The menu also lists what you can reclaim (DerivedData, Xcode archives, stray build folders, idle simulators and their leftovers, stale worktrees, big caches, temp & swap, Trash). Tick as many rows as you like (the menu stays open) and use **Move N selected to Trash…** to clean them up in one go; the magnifying glass reveals an item in Finder.
 
+It also shows space that folder sizes miss:
+- **A downloaded macOS update** waiting to install. It can hold 15–20 GB on hidden system volumes until you install it and restart.
+- **Xcode components for other Xcode versions**: old docs and Metal toolchains, with a pointer to Xcode › Settings › Components, since macOS doesn't let apps delete them.
+
+Device-only simulator runtimes (for example, one that only runs iPhone Duo) are labeled as such. A worktree whose branch was never pushed is marked "branch only on this Mac".
+
+### Updates
+
+Every push to `main` is a release. Every 6 hours the app checks GitHub, and when `main` has new commits an **Update available** item appears. Clicking it lists the changes, then pulls, updates dependencies and restarts. A copy on another branch or with local changes only shows the list.
+
 ## Install
 
 Requires **macOS 12+** and **Python 3**.
