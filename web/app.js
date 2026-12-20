@@ -4,7 +4,7 @@
 const S = {
   onboarded: true, perms: { fda: false, downloads: false }, externalRoots: false, loginItem: true,
   skipped: {}, mode: 'fda', free: null, total: null, report: null, scanning: false,
-  update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0, excluded: [], askExclude: null,
+  update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0, excluded: [], askExclude: null, lastCleanup: null, justCleaned: null, freedCard: null,
 };
 const STALE_SECONDS = 60 * 60;
 const PALETTE = ['#0a84ff', '#5e5ce6', '#ff9f0a', '#32d74b', '#bf5af2', '#64d2ff', '#ff375f', '#ffd60a', '#ac8e68'];
@@ -17,9 +17,14 @@ const send = (cmd, args = {}) => {
 window.ds = {
   receive(msg) {
     if (msg.emptied) { showEmptied(msg.emptied); delete msg.emptied; }
-    if (msg.results) showResults(msg.results);
+    if (msg.results) { delete msg.lastCleanup; showResults(msg.results); }  // the page's copy is newer
     // A fresh scan already counts what was moved to the Trash
     if (msg.report && msg.report.trash != null && !msg.results) S.trashed = 0;
+    // Only a scan made after the cleanup can say the Trash was emptied elsewhere
+    if (msg.report && msg.report.trash != null && msg.report.trash < 1e6 && S.lastCleanup
+        && msg.report.scanned_at > S.lastCleanup.at) {
+      S.lastCleanup = null; S.justCleaned = null; send('clearCleanup');  // emptied in Finder
+    }
     Object.assign(S, msg);
     if (msg.report) pruneSelection();
     render();
@@ -60,7 +65,9 @@ function pruneSelection() {
   for (const k of Object.keys(S.sel)) if (!ids.has(k)) delete S.sel[k];
 }
 // Trash size from the last scan plus anything moved there since (null if it can't be read)
-const trashSize = () => (S.report && S.report.trash != null ? S.report.trash + S.trashed : (S.trashed || null));
+const trashSize = () => (S.report && S.report.trash != null ? S.report.trash + S.trashed
+  : S.lastCleanup ? S.lastCleanup.bytes : (S.trashed || null));
+const TRASH_REMIND = 50e6;  // show the Trash card from 50 MB
 // Short display names for the review sheet: drop path prefixes, name common caches
 const CACHE_NAMES = { 'org.swift.swiftpm': 'SwiftPM cache', Homebrew: 'Homebrew cache', store: 'pnpm store', '.npm': 'npm cache',
   pip: 'pip cache', Yarn: 'Yarn cache', CocoaPods: 'CocoaPods cache', 'ms-playwright': 'Playwright browsers', 'go-build': 'Go build cache', uv: 'uv cache' };
@@ -84,6 +91,7 @@ function render() {
   const again = root.querySelector('.list, .ob');
   if (again) again.scrollTop = top;  // re-rendering shouldn't jump the list back to the top
   renderModal();
+  if (S.animate) { S.animate = false; countUp(); } else root.querySelectorAll('.pop').forEach((e) => e.classList.remove('pop'));
 }
 
 function header() {
@@ -202,8 +210,8 @@ function footer() {
       <button class="btn blue" data-a="confirm">${sel.every((i) => i.action === 'trash') ? 'Move to Trash' : 'Remove'}…</button></div>`;
   }
   const trashBytes = trashSize();
-  const canEmpty = trashBytes != null && trashBytes > 0;
-  const trash = trashBytes != null && !canEmpty ? ` · <button data-a="openTrash">Trash empty</button>` : '';
+  const canEmpty = trashBytes != null && trashBytes > 0 && trashBytes < TRASH_REMIND;  // bigger: the card has the button
+  const trash = trashBytes === 0 ? ` · <button data-a="openTrash">Trash empty</button>` : '';
   let st;
   if (S.scanning) st = `<span class="st">Scanning…${trash}</span>`;
   else if (isStale()) st = `<span class="st stale">${icon('triangle-alert', 14)}Last scan ${ago(S.report.scanned_at)} · may be out of date</span>`;
@@ -215,9 +223,40 @@ function footer() {
   return `<div class="foot">${st}${empty}<button class="btn ${blue ? 'blue' : 'quiet'}" data-a="scan" ${S.scanning ? 'disabled' : ''} style="display:flex;align-items:center;gap:6px">${icon('refresh-cw', 13)}Rescan</button></div>`;
 }
 
+function trashCard() {
+  const free = S.free ?? (S.report && S.report.disk.free) ?? 0;
+  if (S.freedCard) {
+    const f = S.freedCard;
+    return `<div class="tc done"><div class="tc-top">
+      <span class="tc-badge pop">${icon('check', 22)}</span>
+      <div class="tc-txt"><div class="tc-big"><span data-countup="${f.freed}">${fmt(f.freed)}</span> freed</div>
+        <div class="tc-sub">You're at ${gb(free).toFixed(0)} GB free now.</div></div>
+      <button class="btn quiet" data-a="dismissFreed">Done</button></div></div>`;
+  }
+  const size = trashSize();
+  if (!size || size < TRASH_REMIND) return '';
+  const fresh = S.justCleaned;
+  const lc = S.lastCleanup;
+  const after = free + size;
+  // Bar runs to the free space you'll have after emptying; green is the gain
+  const pctNow = after ? free / after * 100 : 0, pctAfter = 100;
+  const head = fresh
+    ? `<div class="tc-big">Cleared <span data-countup="${fresh.bytes}">${fmt(fresh.bytes)}</span></div>
+       <div class="tc-sub">${fresh.count} item${fresh.count === 1 ? '' : 's'} moved to the Trash. One step left.</div>`
+    : `<div class="tc-big">${fmt(size)} in the Trash</div>
+       <div class="tc-sub">${lc ? `From your cleanup ${ago(lc.at)}. ` : ''}It still takes up space until you empty it.</div>`;
+  return `<div class="tc ${fresh ? 'fresh' : ''}"><div class="tc-top">
+      <span class="tc-badge ${fresh ? 'pop' : 'soft'}">${icon(fresh ? 'check' : 'trash-2', fresh ? 22 : 18)}</span>
+      <div class="tc-txt">${head}</div></div>
+    <div class="tc-gain"><div class="tc-bar"><i style="width:${pctNow.toFixed(1)}%"></i><b style="left:${pctNow.toFixed(1)}%;width:${(pctAfter - pctNow).toFixed(1)}%"></b></div>
+      <div class="tc-nums"><span>${gb(free).toFixed(0)} GB free now</span><span class="up">${gb(after).toFixed(0)} GB after emptying</span></div></div>
+    <div class="tc-act"><button class="btn ghost" data-a="openTrash">Open Trash</button>
+      <button class="btn green" data-a="askEmpty">Empty Trash · ${fmt(size)}</button></div></div>`;
+}
+
 function mainView() {
   const upd = S.update ? `<div class="upd">${icon('arrow-up', 15)}<span>A new version of Disk Space is available</span><button class="btn blue" data-a="installUpdate">Install Update</button></div>` : '';
-  return header() + systemCard() + listView() + footer() + upd;
+  return header() + trashCard() + systemCard() + listView() + footer() + upd;
 }
 
 function onboardingView() {
@@ -300,28 +339,60 @@ function renderModal() {
   if (list) list.scrollTop = scroll;
 }
 
+// Tick the big number up from zero once, right after a cleanup
+function countUp() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  document.querySelectorAll('[data-countup]').forEach((el) => {
+    const target = Number(el.dataset.countup), t0 = performance.now(), dur = 900;
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      el.textContent = fmt(target * e);
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
 let toastTimer;
 function showResults(results) {
   const ok = results.filter((r) => r.ok), bad = results.filter((r) => !r.ok);
   const moved = ok.filter((r) => r.trashed).reduce((s, r) => s + (r.size || 0), 0);
   S.trashed += moved;
-  const t = document.getElementById('toast');
-  const trashNote = moved ? ` ${fmt(moved)} is in the Trash; empty it to get the space back. <button class="btn soft" data-a="askEmpty" style="margin-left:4px;padding:4px 8px">Empty Trash</button>` : '';
-  t.innerHTML = `${ok.length ? `Cleaned up ${ok.length} item${ok.length > 1 ? 's' : ''}.${trashNote}` : ''}${bad.length ? `<div style="color:var(--amber);margin-top:4px">${bad.map((r) => `${esc(r.label)}: ${esc(r.error || 'failed')}`).join('<br>')}</div>` : ''}`;
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, bad.length ? 9000 : 4000);
+  const freedNow = ok.filter((r) => !r.trashed).reduce((s, r) => s + (r.size || 0), 0);
+  if (moved) {
+    S.justCleaned = { bytes: moved, count: ok.filter((r) => r.trashed).length };
+    const prev = S.lastCleanup || { bytes: 0, count: 0 };
+    S.lastCleanup = { bytes: prev.bytes + moved, count: prev.count + S.justCleaned.count, at: Date.now() / 1000 };
+    send('cleaned', { cleanup: S.lastCleanup });
+    S.animate = true;
+  } else if (freedNow) {
+    S.freedCard = { freed: freedNow }; S.animate = true;
+  }
+  if (bad.length) {
+    const t = document.getElementById('toast');
+    t.innerHTML = `<div style="color:var(--amber)">${bad.map((r) => `${esc(r.label)}: ${esc(r.error || 'failed')}`).join('<br>')}</div>`;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 9000);
+  }
+  document.querySelector('.list') && (document.querySelector('.list').scrollTop = 0);
   S.sel = {};
   S.busy = false;
 }
 
 function showEmptied(r) {
-  const t = document.getElementById('toast');
-  t.innerHTML = r.ok ? `Emptied the Trash${r.freed ? ` · ${fmt(r.freed)} freed` : ''}.` : `<span style="color:var(--amber)">Couldn't empty the Trash: ${esc(r.error || 'unknown error')}</span>`;
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
-  if (r.ok) { S.trashed = 0; if (S.report) S.report.trash = 0; }
+  if (r.ok) {
+    const freed = Math.max(r.freed || 0, 0) || trashSize() || 0;
+    S.freedCard = { freed }; S.animate = true;
+    S.trashed = 0; S.lastCleanup = null; S.justCleaned = null;
+    if (S.report) S.report.trash = 0;
+  } else {
+    const t = document.getElementById('toast');
+    t.innerHTML = `<span style="color:var(--amber)">Couldn't empty the Trash: ${esc(r.error || 'unknown error')}</span>`;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 9000);
+  }
   S.busy = false;
 }
 
@@ -342,6 +413,7 @@ document.addEventListener('click', (e) => {
     case 'cancel': S.confirm = null; S.confirmEmpty = false; S.askExclude = null; break;
     case 'askExclude': e.preventDefault(); S.askExclude = el.dataset.id; break;
     case 'cancelExclude': S.askExclude = null; break;
+    case 'dismissFreed': S.freedCard = null; break;
     case 'doExclude':
       S.askExclude = null;
       delete S.sel[el.dataset.id];

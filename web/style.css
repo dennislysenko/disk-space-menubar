@@ -156,3 +156,26 @@ svg.ic { flex: none; }
 .pick:hover .ex, .pick .ex:focus-visible { opacity: 1; }
 .pick.ask { background: var(--blue-soft); gap: 10px; }
 .pick.ask .pl { color: var(--text); }
+
+/* Trash card: after a cleanup, and whenever the Trash holds something */
+.tc { margin: 0 14px 10px; padding: 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; }
+.tc.fresh, .tc.done { background: var(--green-soft); border-color: var(--green-line); }
+.tc-top { display: flex; align-items: center; gap: 12px; }
+.tc-badge { flex: none; width: 40px; height: 40px; border-radius: 20px; display: flex; align-items: center; justify-content: center; background: var(--green); color: #04200b; }
+.tc-badge.soft { background: var(--chip); color: var(--text2); }
+.tc-badge.pop { animation: pop 0.5s cubic-bezier(.2,1.6,.4,1) both; }
+@keyframes pop { from { transform: scale(0.3); opacity: 0 } to { transform: scale(1); opacity: 1 } }
+.tc-txt { flex: 1; min-width: 0; }
+.tc-big { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; font-variant-numeric: tabular-nums; }
+.tc.fresh .tc-big, .tc.done .tc-big { color: var(--green-text); }
+.tc-sub { font-size: 12px; color: var(--text2); margin-top: 2px; line-height: 1.4; }
+.tc-gain { display: flex; flex-direction: column; gap: 5px; }
+.tc-bar { position: relative; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.tc-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--text3); opacity: 0.6; }
+.tc-bar b { position: absolute; top: 0; bottom: 0; background: var(--green); animation: grow 1.2s ease-in-out infinite alternate; }
+@keyframes grow { from { opacity: 0.45 } to { opacity: 1 } }
+.tc-nums { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text3); }
+.tc-nums .up { color: var(--green-text); font-weight: 600; }
+.tc-act { display: flex; justify-content: flex-end; gap: 6px; }
+.tc-act .btn.green { padding: 9px 14px; font-size: 13px; }
+@media (prefers-reduced-motion: reduce) { .tc-badge.pop, .tc-bar b { animation: none; } }

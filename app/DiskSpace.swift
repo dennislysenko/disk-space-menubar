@@ -161,6 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             "update": updateAvailable,
             "excluded": excluded,
         ]
+        // What the last cleanup(s) put in the Trash; kept until it's emptied, so the
+        // reminder survives restarts
+        if let c = defaults.dictionary(forKey: "lastCleanup") { state["lastCleanup"] = c }
         if let (free, total) = freeBytes() { state["free"] = free; state["total"] = total }
         for (k, v) in extra { state[k] = v }
         guard let data = try? JSONSerialization.data(withJSONObject: state),
@@ -279,6 +282,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             var list = excluded.filter { $0 != id }
             if cmd == "exclude" { list.append(id) }
             defaults.set(list, forKey: "excluded")
+        case "cleaned":
+            if let c = body["cleanup"] as? [String: Any] { defaults.set(c, forKey: "lastCleanup") }
+        case "clearCleanup":
+            defaults.removeObject(forKey: "lastCleanup")
         case "emptyTrash":
             emptyTrash()
         case "enableLogin":
@@ -329,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             Thread.sleep(forTimeInterval: 1.5)
             DispatchQueue.main.async {
                 let freed = max(0, (self.freeBytes()?.free ?? before) - before)
+                if error.isEmpty { self.defaults.removeObject(forKey: "lastCleanup") }
                 self.refreshTitle()
                 self.push(extra: ["emptied": ["ok": error.isEmpty, "error": error, "freed": freed]])
             }
