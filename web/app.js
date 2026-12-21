@@ -239,7 +239,7 @@ function trashCard() {
   if (S.trashBytes === null && !S.lastCleanup && !S.trashed) {
     return `<div class="tc slim"><div class="tc-top"><span class="tc-badge soft">${icon('trash-2', 16)}</span>
       <div class="tc-txt"><div class="tc-title">Turn on Full Disk Access to see your Trash</div>
-        <div class="tc-sub" style="margin:2px 0 0">Click Full Disk Access in Settings and drag "Disk Space.app" into the list</div></div>
+        <div class="tc-sub" style="margin:2px 0 0">In Settings, click Full Disk Access, hit +, drag in "Disk Space.app" and press Add</div></div>
       <button class="btn soft" data-a="openFDA">Open Settings</button></div></div>`;
   }
   if (!size || size < TRASH_REMIND) return '';
