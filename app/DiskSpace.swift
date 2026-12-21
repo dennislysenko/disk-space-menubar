@@ -298,6 +298,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "openTrash":
             NSWorkspace.shared.open(URL(fileURLWithPath: home + "/.Trash"))
         case "openFDA":
+            // A grant left over from an older build shows as on but no longer works. Clear it,
+            // so the list has no dead entry and adding the app is the only step.
+            if !hasFullDiskAccess, let id = Bundle.main.bundleIdentifier {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+                p.arguments = ["reset", "SystemPolicyAllFiles", id]
+                p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+                try? p.run(); p.waitUntilExit()
+            }
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
             // macOS has no prompt for this. Show the app in Finder so it can be dragged into the list,
             // then watch for the switch and rescan the moment access works.
