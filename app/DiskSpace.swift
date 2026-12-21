@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     var scanning = false
     var updateAvailable = false
     var permTimer: Timer?
+    var fdaWatch: Timer?
     let defaults = UserDefaults.standard
 
     // MARK: lifecycle
@@ -298,6 +299,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             NSWorkspace.shared.open(URL(fileURLWithPath: home + "/.Trash"))
         case "openFDA":
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+            // macOS has no prompt for this. Show the app in Finder so it can be dragged into the list,
+            // then watch for the switch and rescan the moment access works.
+            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+            fdaWatch?.invalidate()
+            var tries = 0
+            fdaWatch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] t in
+                guard let self = self else { t.invalidate(); return }
+                tries += 1
+                if self.hasFullDiskAccess {
+                    t.invalidate(); self.push(); self.refreshTrash(); self.scan()
+                } else if tries > 300 { t.invalidate() }
+            }
         case "askFolders":
             // Reading each folder makes macOS show its prompt now, one after another
             DispatchQueue.global().async {
