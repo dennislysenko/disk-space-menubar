@@ -239,7 +239,7 @@ function trashCard() {
   if (S.trashBytes === null && !S.lastCleanup && !S.trashed) {
     return `<div class="tc slim"><div class="tc-top"><span class="tc-badge soft">${icon('trash-2', 16)}</span>
       <div class="tc-txt"><div class="tc-title">Turn on Full Disk Access to see your Trash</div>
-        <div class="tc-sub" style="margin:2px 0 0">Opens Settings and shows Disk Space in Finder. Drag it into the list.</div></div>
+        <div class="tc-sub" style="margin:2px 0 0">Drag Disk Space into the list in Settings.</div></div>
       <button class="btn soft" data-a="openFDA">Open Settings</button></div></div>`;
   }
   if (!size || size < TRASH_REMIND) return '';
