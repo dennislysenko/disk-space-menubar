@@ -169,6 +169,8 @@ svg.ic { flex: none; }
 .tc-big { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; font-variant-numeric: tabular-nums; }
 .tc.fresh .tc-big, .tc.done .tc-big { color: var(--green-text); }
 .tc-sub { font-size: 12px; color: var(--text2); margin-top: 2px; line-height: 1.4; }
+.tc-title { font-size: 13px; font-weight: 600; line-height: 1.35; }
+.tc.slim .btn { white-space: nowrap; }
 .tc-gain { display: flex; flex-direction: column; gap: 5px; }
 .tc-bar { position: relative; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
 .tc-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--text3); opacity: 0.6; }

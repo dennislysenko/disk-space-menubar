@@ -238,8 +238,9 @@ function trashCard() {
   const size = trashSize();
   if (S.trashBytes === null && !S.lastCleanup && !S.trashed) {
     return `<div class="tc slim"><div class="tc-top"><span class="tc-badge soft">${icon('trash-2', 16)}</span>
-      <div class="tc-txt"><div class="tc-sub" style="margin:0">Disk Space can't see your Trash yet, so it can't remind you to empty it.</div></div>
-      <button class="btn soft" data-a="openFDA">Allow</button></div></div>`;
+      <div class="tc-txt"><div class="tc-title">Turn on Full Disk Access to see your Trash</div>
+        <div class="tc-sub" style="margin:2px 0 0">Already on? Remove Disk Space from the list and add it again.</div></div>
+      <button class="btn soft" data-a="openFDA">Open Settings</button></div></div>`;
   }
   if (!size || size < TRASH_REMIND) return '';
   const fresh = S.justCleaned;
