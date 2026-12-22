@@ -1,16 +1,22 @@
 # Disk Space Menu Bar
 
-Your Mac's free space in the menu bar, plus a one-click way to find and clear the junk that fills a developer's disk: old Xcode builds, unused simulators, package caches, stale worktrees and forgotten downloads.
-
-Built for people who are always flirting with a full disk. Maybe you bought the smaller drive, maybe Xcode keeps filling your caches, maybe you run a lot of coding agents at once. You shouldn't have to remember to check.
+Your Mac's free space in the menu bar, and one click to clear the junk that fills a developer's disk.
 
 ## Install
+
+Paste this into Terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dennislysenko/disk-space-menubar/main/get.sh | bash
 ```
 
-That downloads the source to `~/disk-space-menubar`, builds the app and starts it. It needs macOS 12 or later and Apple's Command Line Tools; if they're missing, the script opens Apple's installer and asks you to run it again afterwards. Nothing else is installed: the app is one small Swift program, and its scans run on the Python that comes with macOS.
+Then click the drive icon that appears in your menu bar. That's it.
+
+![The Disk Space popover: what's using space, a cleanup of 37 GB, and the result after emptying the Trash](docs/screenshot.png)
+
+<sub>Screenshot uses demo data.</sub>
+
+Needs macOS 12 or later and Apple's Command Line Tools; if they're missing, the script opens Apple's installer and asks you to run the command again. Nothing else gets installed. The source goes to `~/disk-space-menubar`, and the app is one small Swift program whose scans run on the Python that comes with macOS.
 
 Prefer to look before you run? It's the same thing by hand:
 
