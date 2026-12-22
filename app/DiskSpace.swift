@@ -131,7 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             if ((r["cleanable"] as? NSNumber)?.int64Value ?? 0) >= badgeBytes { badge += " •" }
             if r["reboot_due"] as? Bool == true { badge += " ↻" }
         }
-        button.title = String(format: " %.0fGB", gb) + badge + (isPreview ? " (new)" : "")
+        button.title = String(format: " %.0fGB", gb) + badge
     }
 
     // MARK: permissions
