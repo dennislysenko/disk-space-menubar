@@ -171,11 +171,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     /// Measure the Trash in the background and send it to the page
+    /// Whether macOS already lets this app talk to Finder. Never shows a prompt.
+    var canAskFinder: Bool {
+        let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
+        return AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr
+    }
+
+    /// How many items Finder sees in the Trash (nil if Finder can't be asked). Works without Full Disk Access.
+    func finderTrashCount() -> Int? {
+        guard canAskFinder else { return nil }
+        var err: NSDictionary?
+        let r = NSAppleScript(source: "tell application \"Finder\" to count items of trash")?.executeAndReturnError(&err)
+        return err == nil ? r.map { Int($0.int32Value) } : nil
+    }
+
     func refreshTrash(extra: [String: Any] = [:]) {
         DispatchQueue.global(qos: .userInitiated).async {
             let size = self.trashBytes()
+            // Can't look inside the Trash, but a cleanup reminder is showing: ask Finder whether it's been emptied since
+            let gone = size == nil && self.defaults.object(forKey: "lastCleanup") != nil && self.finderTrashCount() == 0
             DispatchQueue.main.async {
                 var msg = extra
+                if gone { self.defaults.removeObject(forKey: "lastCleanup"); msg["trashGone"] = true }
                 msg["trashBytes"] = size.map { NSNumber(value: $0) } ?? NSNull()
                 self.push(extra: msg)
             }
@@ -373,6 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let fm = FileManager.default
             let trash = home + "/.Trash"
             var error = ""
+            var alreadyEmpty = false
             if let names = try? fm.contentsOfDirectory(atPath: trash) {
                 var failed: [String] = []
                 for name in names where name != ".DS_Store" {
@@ -382,9 +400,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     error = "\(failed.count) item(s) couldn't be deleted (locked or in use): " + failed.prefix(3).joined(separator: ", ")
                 }
             } else {
-                var err: NSDictionary?
-                NSAppleScript(source: "tell application \"Finder\" to empty trash")?.executeAndReturnError(&err)
-                if let err = err { error = err[NSAppleScript.errorMessage] as? String ?? "Finder refused" }
+                if self.finderTrashCount() == 0 {
+                    alreadyEmpty = true
+                } else {
+                    // Emptying tens of GB can outlast the default 2-minute wait for Finder's answer
+                    var err: NSDictionary?
+                    NSAppleScript(source: "with timeout of 900 seconds\ntell application \"Finder\" to empty trash\nend timeout")?.executeAndReturnError(&err)
+                    if let err = err {
+                        let code = err[NSAppleScript.errorNumber] as? Int ?? 0
+                        let left = self.finderTrashCount()
+                        if left == 0 {
+                            // Finder reported a problem but the Trash is empty: it worked
+                        } else if code == -1743 {
+                            error = "macOS hasn't allowed Disk Space to control Finder. Turn it on in System Settings › Privacy & Security › Automation, or empty the Trash from the Dock."
+                        } else if let left = left {
+                            error = "Finder couldn't delete \(left) item\(left == 1 ? "" : "s"), probably locked or in use. Open the Trash to see what's left."
+                        } else {
+                            error = err[NSAppleScript.errorMessage] as? String ?? "Finder refused"
+                        }
+                    }
+                }
             }
             // APFS frees space a moment after the delete
             Thread.sleep(forTimeInterval: 1.5)
@@ -392,7 +427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let freed = max(0, (self.freeBytes()?.free ?? before) - before)
                 if error.isEmpty { self.defaults.removeObject(forKey: "lastCleanup") }
                 self.refreshTitle()
-                self.refreshTrash(extra: ["emptied": ["ok": error.isEmpty, "error": error, "freed": freed]])
+                self.refreshTrash(extra: ["emptied": ["ok": error.isEmpty, "error": error, "freed": freed, "alreadyEmpty": alreadyEmpty]])
             }
         }
     }

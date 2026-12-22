@@ -17,6 +17,7 @@ const send = (cmd, args = {}) => {
 window.ds = {
   receive(msg) {
     if (msg.emptied) { showEmptied(msg.emptied); delete msg.emptied; }
+    if (msg.trashGone) { S.trashed = 0; S.justCleaned = null; msg.lastCleanup = null; delete msg.trashGone; }  // Finder says the Trash is empty
     if (msg.results) { delete msg.lastCleanup; showResults(msg.results); }  // the page's copy is newer
     // A fresh scan already counts what was moved to the Trash
     if (msg.report && msg.report.trash != null && !msg.results) S.trashed = 0;
@@ -392,7 +393,16 @@ function showResults(results) {
 }
 
 function showEmptied(r) {
-  if (r.ok) {
+  if (r.ok && r.alreadyEmpty) {
+    // Emptied somewhere else since the cleanup: drop the reminder, don't claim the space as freed now
+    S.trashed = 0; S.lastCleanup = null; S.justCleaned = null;
+    if (S.report) S.report.trash = 0;
+    const t = document.getElementById('toast');
+    t.innerHTML = '<span>The Trash was already empty.</span>';
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+  } else if (r.ok) {
     const freed = Math.max(r.freed || 0, 0) || trashSize() || 0;
     S.freedCard = { freed }; S.animate = true;
     S.trashed = 0; S.lastCleanup = null; S.justCleaned = null;
