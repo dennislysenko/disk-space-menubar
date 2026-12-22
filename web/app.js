@@ -26,6 +26,11 @@ window.ds = {
       S.lastCleanup = null; S.justCleaned = null; send('clearCleanup');  // emptied in Finder
     }
     Object.assign(S, msg);
+    // Can't look in the Trash: free space jumping by most of the cleanup means it was emptied in Finder
+    const lc = S.lastCleanup;
+    if (lc && !trashKnown() && !msg.results && lc.free != null && S.free != null && S.free >= lc.free + 0.8 * lc.bytes) {
+      S.lastCleanup = null; S.justCleaned = null; S.trashed = 0; send('clearCleanup');
+    }
     if (msg.report) pruneSelection();
     render();
   },
@@ -70,6 +75,8 @@ const trashSize = () => (S.trashBytes != null ? S.trashBytes
   : S.report && S.report.trash != null ? S.report.trash + S.trashed
   : S.lastCleanup ? S.lastCleanup.bytes : (S.trashed || null));
 const TRASH_REMIND = 50e6;  // show the Trash card from 50 MB
+// The app only sees inside the Trash with Full Disk Access. Without it, the card goes by what the app itself moved there.
+const trashKnown = () => S.trashBytes != null || !!(S.report && S.report.trash != null);
 // Short display names for the review sheet: drop path prefixes, name common caches
 const CACHE_NAMES = { 'org.swift.swiftpm': 'SwiftPM cache', Homebrew: 'Homebrew cache', store: 'pnpm store', '.npm': 'npm cache',
   pip: 'pip cache', Yarn: 'Yarn cache', CocoaPods: 'CocoaPods cache', 'ms-playwright': 'Playwright browsers', 'go-build': 'Go build cache', uv: 'uv cache' };
@@ -212,8 +219,9 @@ function footer() {
       <button class="btn blue" data-a="confirm">${sel.every((i) => i.action === 'trash') ? 'Move to Trash' : 'Remove'}…</button></div>`;
   }
   const trashBytes = trashSize();
-  const canEmpty = trashBytes != null && trashBytes > 0 && trashBytes < TRASH_REMIND;  // bigger: the card has the button
-  const trash = trashBytes === 0 ? ` · <button data-a="openTrash">Trash empty</button>` : '';
+  const known = trashKnown();
+  const canEmpty = known ? trashBytes > 0 && trashBytes < TRASH_REMIND : !(trashBytes >= TRASH_REMIND);  // bigger: the card has the button
+  const trash = known && trashBytes === 0 ? ` · <button data-a="openTrash">Trash empty</button>` : '';
   let st;
   if (S.scanning) st = `<span class="st">Scanning…${trash}</span>`;
   else if (isStale()) st = `<span class="st stale">${icon('triangle-alert', 14)}Last scan ${ago(S.report.scanned_at)} · may be out of date</span>`;
@@ -221,7 +229,7 @@ function footer() {
   else st = '<span class="st"></span>';
   const blue = isStale() && !S.scanning;
   const empty = canEmpty
-    ? `<button class="btn quiet" data-a="askEmpty" title="Empty Trash" style="display:flex;align-items:center;gap:6px">${icon('trash-2', 13)}Empty ${fmt(trashBytes)}</button>` : '';
+    ? `<button class="btn quiet" data-a="askEmpty" title="Empty Trash" style="display:flex;align-items:center;gap:6px">${icon('trash-2', 13)}${known ? `Empty ${fmt(trashBytes)}` : 'Empty Trash'}</button>` : '';
   return `<div class="foot">${st}${empty}<button class="btn ${blue ? 'blue' : 'quiet'}" data-a="scan" ${S.scanning ? 'disabled' : ''} style="display:flex;align-items:center;gap:6px">${icon('refresh-cw', 13)}Rescan</button></div>`;
 }
 
@@ -236,12 +244,6 @@ function trashCard() {
       <button class="btn quiet" data-a="dismissFreed">Done</button></div></div>`;
   }
   const size = trashSize();
-  if (S.trashBytes === null && !S.lastCleanup && !S.trashed) {
-    return `<div class="tc slim"><div class="tc-top"><span class="tc-badge soft">${icon('trash-2', 16)}</span>
-      <div class="tc-txt"><div class="tc-title">Turn on Full Disk Access to see your Trash</div>
-        <div class="tc-sub" style="margin:2px 0 0">In Settings, click Full Disk Access, hit +, drag in "Disk Space.app" and press Add</div></div>
-      <button class="btn soft" data-a="openFDA">Open Settings</button></div></div>`;
-  }
   if (!size || size < TRASH_REMIND) return '';
   const fresh = S.justCleaned;
   const lc = S.lastCleanup;
@@ -253,13 +255,14 @@ function trashCard() {
        <div class="tc-sub">${fresh.count} item${fresh.count === 1 ? '' : 's'} moved to the Trash. One step left.</div>`
     : `<div class="tc-big">${fmt(size)} in the Trash</div>
        <div class="tc-sub">${lc ? `From your cleanup ${ago(lc.at)}. ` : ''}It still takes up space until you empty it.</div>`;
+  const known = trashKnown();
   return `<div class="tc ${fresh ? 'fresh' : ''}"><div class="tc-top">
       <span class="tc-badge ${fresh ? 'pop' : 'soft'}">${icon(fresh ? 'check' : 'trash-2', fresh ? 22 : 18)}</span>
       <div class="tc-txt">${head}</div></div>
     <div class="tc-gain"><div class="tc-bar"><i style="width:${pctNow.toFixed(1)}%"></i><b style="left:${pctNow.toFixed(1)}%;width:${(pctAfter - pctNow).toFixed(1)}%"></b></div>
-      <div class="tc-nums"><span>${gb(free).toFixed(0)} GB free now</span><span class="up">${gb(after).toFixed(0)} GB after emptying</span></div></div>
+      <div class="tc-nums"><span>${gb(free).toFixed(0)} GB free now</span><span class="up">${gb(after).toFixed(0)}${known ? '' : '+'} GB after emptying</span></div></div>
     <div class="tc-act"><button class="btn ghost" data-a="openTrash">Open Trash</button>
-      <button class="btn green" data-a="askEmpty">Empty Trash · ${fmt(size)}</button></div></div>`;
+      <button class="btn green" data-a="askEmpty">Empty Trash${known ? ` · ${fmt(size)}` : ''}</button></div></div>`;
 }
 
 function mainView() {
@@ -302,7 +305,7 @@ function onboardingView() {
 function renderModal() {
   const m = document.getElementById('modal');
   if (S.confirmEmpty) {
-    const size = trashSize();
+    const size = trashKnown() ? trashSize() : null;
     m.hidden = false;
     m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Empty Trash">
       <h2>Empty the Trash${size ? ` (${fmt(size)})` : ''}?</h2>
@@ -370,7 +373,7 @@ function showResults(results) {
   if (moved) {
     S.justCleaned = { bytes: moved, count: ok.filter((r) => r.trashed).length };
     const prev = S.lastCleanup || { bytes: 0, count: 0 };
-    S.lastCleanup = { bytes: prev.bytes + moved, count: prev.count + S.justCleaned.count, at: Date.now() / 1000 };
+    S.lastCleanup = { bytes: prev.bytes + moved, count: prev.count + S.justCleaned.count, at: Date.now() / 1000, free: prev.free ?? S.free };
     send('cleaned', { cleanup: S.lastCleanup });
     S.animate = true;
   } else if (freedNow) {
