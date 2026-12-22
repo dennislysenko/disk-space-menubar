@@ -51,7 +51,8 @@ Space that builds up while coding agents build apps and run simulators. Scanned 
 | Simulator leftovers | Inside each shut-down simulator: app containers left behind by reinstalls (`Library/Caches/com.apple.containermanagerd/Dead`, which the simulator never reaps) plus its log store (`var/db/diagnostics`, `uuidtext`), when they total 500+ MB. The device, its apps and settings are kept | Move those folders to Trash (refused if the device is booted) |
 | Stale worktrees | Git worktrees under `~/dev` repos idle 7+ days, or whose folder is gone | `git worktree remove` (no `--force`; branch kept). Dirty worktrees are reveal-only |
 | Big caches | Any folder in `~/Library/Caches` or `~/.cache`, plus `~/.npm` and the pnpm store, over 1 GB | Move to Trash. macOS-managed caches and the pnpm store are reveal-only |
-| Trash | After a cleanup the card shows what the app moved to the Trash and offers **Empty Trash**; the reminder stays until the Trash is emptied. Reading `~/.Trash` needs Full Disk Access, which is optional: with it the card shows the real size from 50 MB up, without it the card goes by the app's own cleanups and the footer always offers a plain Empty Trash | Empty Trash (asks first), or open it in Finder |
+| Docker | Asks the running engine (OrbStack, Docker Desktop, Colima or Rancher Desktop) over its local socket; never starts one and never talks to a remote host. **Build cache** and **unused images from a registry** are recommended. **Unused images built on this Mac**, **stopped containers** and **volumes no container uses** are listed but never recommended. With no engine running, only the size of its disk file is shown. **Docker Desktop leftovers** (10+ MB) appear when that app is gone; `~/.docker` itself is kept because other engines share it | Removed for good through Docker's API, never with force, so anything back in use is refused. Leftovers go to the Trash. The result shows how much Docker's disk file really shrank |
+| Trash | While it empties, the card shows a spinner and a bar that fills as free space comes back. After a cleanup the card shows what the app moved to the Trash and offers **Empty Trash**; the reminder stays until the Trash is emptied. Reading `~/.Trash` needs Full Disk Access, which is optional: with it the card shows the real size from 50 MB up, without it the card goes by the app's own cleanups and the footer always offers a plain Empty Trash | Empty Trash (asks first), or open it in Finder |
 | Temp & swap | Always shown: `/private/tmp`, `$TMPDIR`, swap used, uptime. Becomes **Reboot recommended** at 15 GB combined, since a reboot clears all three | Info only |
 
 Every removal asks for confirmation (with a "Reveal in Finder" option), and sections with 2+ removable items get a **Clean up all…** entry. Caches are not counted toward "reclaimable" since they're in use and refill.
@@ -83,6 +84,7 @@ Thresholds are constants at the top of `watchers.py` (`STALE_*_DAYS`, `KEEP_ARCH
 | `web/` | The popover's page |
 | `backend.py` | `scan`, `act`, `update-check`, `update-apply`; prints JSON for the app |
 | `watchers.py` | Read-only cleanup scans; run directly to print a report |
+| `docker_engine.py` | Docker scan and removal over the engine's local API |
 | `updater.py` | Update check and apply |
 | `requirements.txt` | Empty on purpose; old (rumps) copies need it to exist to update themselves |
 | `com.diskspace.menubar.plist` | LaunchAgent template (filled in by `install.sh`) |

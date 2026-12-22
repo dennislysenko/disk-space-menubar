@@ -16,7 +16,9 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
+import docker_engine
 import updater
 import watchers
 
@@ -31,6 +33,7 @@ CATEGORIES = [
     ('xcode', 'Xcode components', 'package'),
     ('worktrees', 'Stale worktrees', 'git-branch'),
     ('caches', 'Big caches', 'database'),
+    ('docker', 'Docker', 'container'),
     ('archives', 'Xcode archives', 'archive'),
     ('build_dirs', 'Stray build folders', 'folder'),
     ('downloads', 'Downloads', 'download'),
@@ -53,6 +56,8 @@ def _recommended(item):
         return item.note.startswith('0 devices')
     if k == 'cache':
         return any(item.path.endswith(c) for c in SAFE_CACHES)
+    if k in ('docker_cache', 'docker_images'):
+        return True  # images from a registry only; ones built here, containers and volumes never are
     if k == 'download':
         return item.note.startswith('zip already unpacked')
     return False
@@ -65,15 +70,19 @@ def _warn(item):
         return bool(e.get('dirty') or e.get('local_only') or e.get('unpushed'))
     if item.kind == 'xcode_asset':
         return item.flagged
+    if item.kind == 'docker_volume':
+        return True
+    if item.kind == 'docker_leftover':
+        return bool(e.get('has_disk'))
     if item.kind == 'cache':
         return 'playwright-mcp' in item.path or 'logins' in item.note
     return False
 
 
 def _action(item):
-    if item.kind == 'xcode_asset':
+    if item.kind in ('xcode_asset', 'docker_data'):
         return 'info'
-    if item.kind in ('simulator', 'runtime') or item.extra.get('command'):
+    if item.kind in ('simulator', 'runtime') or item.kind in docker_engine.KINDS or item.extra.get('command'):
         return 'permanent'
     return 'trash'
 
@@ -104,6 +113,7 @@ def scan(skip_downloads=False, skip_trash=False):
         'archives': r.archives,
         'build_dirs': r.build_dirs,
         'downloads': r.downloads,
+        'docker': r.docker,
         'temp': r.export_temp,
     }
     cats = []
@@ -149,6 +159,17 @@ def act_one(it):
     kind, path, extra = it['kind'], it['path'], it.get('extra') or {}
     if kind == 'xcode_asset':
         return False, 'macOS protects these. Remove them in Xcode › Settings › Components.'
+    if kind == 'docker_data':
+        return False, 'Start Docker to see what can be removed.'
+    if kind in docker_engine.KINDS:
+        return docker_engine.remove(kind, extra)
+    if kind == 'docker_leftover':
+        for p in extra.get('paths', []):
+            if os.path.lexists(p):
+                ok, err = _trash(p)
+                if not ok:
+                    return False, err
+        return True, ''
     if kind in ('simulator', 'sim_junk') and _booted(extra.get('udid', '')):
         return False, 'That simulator is running. Shut it down first.'
     if kind == 'simulator':
@@ -186,8 +207,25 @@ def act_one(it):
     return _trash(path)
 
 
+def _docker_freed(before, removed):
+    """What the Mac really got back. Docker shrinks its disk file on its own schedule: OrbStack
+    took about 25 s in testing, so wait for that after a big removal but not after a small one."""
+    freed, quiet = 0, 0
+    for _ in range(35 if removed >= 50_000_000 else 3):
+        time.sleep(1)
+        now = max(0, before - docker_engine.disk_total())
+        quiet = quiet + 1 if now == freed else 0
+        freed = now
+        if quiet >= 3 and freed >= removed / 2:
+            break
+    return freed
+
+
 def act(items):
     results = []
+    # Containers first: that's what lets go of the images and volumes picked with them
+    items = sorted(items, key=lambda it: it['kind'] != 'docker_container')
+    docker_before = docker_engine.disk_total() if any(it['kind'] in docker_engine.KINDS for it in items) else 0
     for it in items:
         try:
             ok, err = act_one(it)
@@ -195,6 +233,11 @@ def act(items):
             ok, err = False, str(e)
         results.append({'id': it.get('id'), 'label': it.get('label'), 'ok': ok, 'error': err,
                         'size': it.get('size', 0), 'trashed': ok and it.get('action') == 'trash'})
+    done = [r for r, it in zip(results, items) if r['ok'] and it['kind'] in docker_engine.KINDS]
+    if done:
+        freed = _docker_freed(docker_before, sum(r['size'] or 0 for r in done))
+        for i, r in enumerate(done):
+            r.update(docker=True, freed=0 if i else freed)
     return {'results': results}
 
 

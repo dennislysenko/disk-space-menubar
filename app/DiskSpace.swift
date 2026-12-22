@@ -386,6 +386,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     /// which macOS asks permission for once.
     func emptyTrash() {
         let before = freeBytes()?.free ?? 0
+        // Show the space coming back while Finder works
+        let progress = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.push(extra: ["emptyFreed": max(0, (self.freeBytes()?.free ?? before) - before)])
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
             let trash = home + "/.Trash"
@@ -424,6 +429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             // APFS frees space a moment after the delete
             Thread.sleep(forTimeInterval: 1.5)
             DispatchQueue.main.async {
+                progress.invalidate()
                 let freed = max(0, (self.freeBytes()?.free ?? before) - before)
                 if error.isEmpty { self.defaults.removeObject(forKey: "lastCleanup") }
                 self.refreshTitle()

@@ -117,7 +117,7 @@ for p in "$HOME/Library/Caches/org.swift.swiftpm|SwiftPM cache; re-downloaded (d
          "$HOME/Library/Caches/JetBrains|IDE caches"; do
   path=${p%%|*}; note=${p#*|}; emit "$(kb "$path")" ToolCache "$path" "$note"
 done
-command -v docker >/dev/null && echo "0.0|Docker|docker system df|check: docker system prune (images/build cache)"
+command -v docker >/dev/null && echo "0.0|Docker|docker system df|docker builder prune (cache); docker image prune -a removes unused images, including ones built here; never prune volumes unasked (databases)"
 
 # --- Project build output in DEV_ROOT ---
 if [ -d "$DEV_ROOT" ]; then

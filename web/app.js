@@ -4,7 +4,7 @@
 const S = {
   onboarded: true, perms: { fda: false, downloads: false }, externalRoots: false, loginItem: true,
   skipped: {}, mode: 'folders', free: null, total: null, report: null, scanning: false,
-  update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0, excluded: [], askExclude: null, lastCleanup: null, justCleaned: null, freedCard: null, trashBytes: undefined,
+  update: false, busy: false, emptying: null, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0, excluded: [], askExclude: null, lastCleanup: null, justCleaned: null, freedCard: null, trashBytes: undefined,
 };
 const STALE_SECONDS = 60 * 60;
 const PALETTE = ['#0a84ff', '#5e5ce6', '#ff9f0a', '#32d74b', '#bf5af2', '#64d2ff', '#ff375f', '#ffd60a', '#ac8e68'];
@@ -16,7 +16,9 @@ const send = (cmd, args = {}) => {
 };
 window.ds = {
   receive(msg) {
-    if (msg.emptied) { showEmptied(msg.emptied); delete msg.emptied; }
+    if (msg.emptied) { S.emptying = null; showEmptied(msg.emptied); delete msg.emptied; }
+    // Free space gained so far while the Trash empties; it only ever counts up
+    if (msg.emptyFreed != null) { if (S.emptying) S.emptying.freed = Math.max(S.emptying.freed, msg.emptyFreed); delete msg.emptyFreed; }
     if (msg.trashGone) { S.trashed = 0; S.justCleaned = null; msg.lastCleanup = null; delete msg.trashGone; }  // Finder says the Trash is empty
     if (msg.results) { delete msg.lastCleanup; showResults(msg.results); }  // the page's copy is newer
     // A fresh scan already counts what was moved to the Trash
@@ -29,7 +31,7 @@ window.ds = {
     Object.assign(S, msg);
     // Can't look in the Trash: free space jumping by most of the cleanup means it was emptied in Finder
     const lc = S.lastCleanup;
-    if (lc && !trashKnown() && !msg.results && lc.free != null && S.free != null && S.free >= lc.free + 0.8 * lc.bytes) {
+    if (lc && !S.emptying && !trashKnown() && !msg.results && lc.free != null && S.free != null && S.free >= lc.free + 0.8 * lc.bytes) {
       S.lastCleanup = null; S.justCleaned = null; S.trashed = 0; send('clearCleanup');
     }
     if (msg.report) pruneSelection();
@@ -64,7 +66,7 @@ function categories() {
   return cats.map((c) => ({ ...c, items: [...c.items].sort((a, b) => b.size - a.size), total: total(c.items) }))
     .sort((a, b) => b.total - a.total);
 }
-const allItems = () => categories().flatMap((c) => c.items.map((i) => ({ ...i, cat: c.id, info: c.info_only })));
+const allItems = () => categories().flatMap((c) => c.items.map((i) => ({ ...i, cat: c.id, info: c.info_only || i.action === 'info' })));
 const selected = () => allItems().filter((i) => S.sel[i.id]);
 function pruneSelection() {
   const ids = new Set(allItems().map((i) => i.id));
@@ -82,6 +84,8 @@ const trashKnown = () => S.trashBytes != null || !!(S.report && S.report.trash !
 const CACHE_NAMES = { 'org.swift.swiftpm': 'SwiftPM cache', Homebrew: 'Homebrew cache', store: 'pnpm store', '.npm': 'npm cache',
   pip: 'pip cache', Yarn: 'Yarn cache', CocoaPods: 'CocoaPods cache', 'ms-playwright': 'Playwright browsers', 'go-build': 'Go build cache', uv: 'uv cache' };
 function shortLabel(i) {
+  if (i.kind === 'docker_volume') return `${i.label} (volume)`;
+  if (i.kind.startsWith('docker_')) return i.label;
   const parts = i.path.split('/').filter(Boolean);
   const last = parts[parts.length - 1] || i.label;
   if (i.kind === 'cache') return CACHE_NAMES[last] || last;
@@ -168,7 +172,7 @@ function catView(c) {
   let body = '';
   if (open) {
     body = `<div class="items">${c.items.map((i) => itemView(i, c)).join('')}
-      ${c.info_only ? `<div class="hint">macOS protects these, so they're removed in Xcode › Settings › Components. Ones Xcode doesn't list are removed by macOS when space runs low. <button data-a="openXcode">Open Xcode</button></div>` : ''}</div>`;
+      ${c.id === 'docker' ? dockerHint(c) : ''}${c.info_only ? `<div class="hint">macOS protects these, so they're removed in Xcode › Settings › Components. Ones Xcode doesn't list are removed by macOS when space runs low. <button data-a="openXcode">Open Xcode</button></div>` : ''}</div>`;
   }
   return `<div class="cat ${open ? 'open' : ''}">
     <button class="cat-row" data-a="toggle" data-id="${c.id}" aria-expanded="${open}">
@@ -179,14 +183,22 @@ function catView(c) {
     </button>${body}</div>`;
 }
 
+function dockerHint(c) {
+  const off = c.items.find((i) => i.kind === 'docker_data' && i.extra.app);
+  const inside = c.items.some((i) => i.action === 'permanent');
+  const text = inside ? "Docker items can't go to the Trash; removing them is permanent." : '';
+  const open = off ? `<button data-a="openApp" data-id="${esc(off.extra.app)}">Open ${esc(off.label.replace(/ data$/, ''))}</button>` : '';
+  return text || open ? `<div class="hint">${text} ${open}</div>` : '';
+}
+
 function itemView(i, c) {
-  const box = c.info_only ? '' : `<input type="checkbox" data-a="pick" data-id="${esc(i.id)}" ${S.sel[i.id] ? 'checked' : ''} aria-label="Select ${esc(i.label)}">`;
+  const box = c.info_only || i.action === 'info' ? '' : `<input type="checkbox" data-a="pick" data-id="${esc(i.id)}" ${S.sel[i.id] ? 'checked' : ''} aria-label="Select ${esc(i.label)}">`;
   return `<label class="item">${box}
     <span class="item-txt"><span class="l">${esc(i.label)}${isRec(i) ? '<span class="tag">Recommended</span>' : ''}</span>
       ${S.excluded.includes(i.id) ? `<span class="n">Excluded from recommended · <button class="inline-link" data-a="include" data-id="${esc(i.id)}">Undo</button></span>` : ''}
       ${i.note ? `<span class="n ${i.warn ? 'warn' : ''}">${esc(i.note)}</span>` : ''}</span>
     <span class="size">${fmt(i.size)}</span>
-    <button class="reveal" data-a="reveal" data-path="${esc(i.path)}" aria-label="Show in Finder" title="Show in Finder">${icon('search', 13)}</button>
+    ${i.path ? `<button class="reveal" data-a="reveal" data-path="${esc(i.path)}" aria-label="Show in Finder" title="Show in Finder">${icon('search', 13)}</button>` : ''}
   </label>`;
 }
 
@@ -196,13 +208,13 @@ function listView() {
     const sk = [['52%', '34%'], ['64%', '40%'], ['46%', '30%'], ['58%', '44%'], ['40%', '28%'], ['54%', '36%']];
     return `<div class="scan-note"><div style="display:flex;justify-content:space-between"><span class="label">Reclaimable</span><span class="label">Scanning…</span></div>
       <div class="prog"><div></div></div>
-      <span class="sub" style="font-size:12px;line-height:1.4">Checking DerivedData, simulators, worktrees, caches and Downloads. Usually under a minute; free space above is already live.</span></div>
+      <span class="sub" style="font-size:12px;line-height:1.4">Checking DerivedData, simulators, worktrees, caches, Docker and Downloads. Usually under a minute; free space above is already live.</span></div>
       <div class="list" style="padding:0 16px;display:flex;flex-direction:column;gap:14px">${sk.map((w) => `<div style="display:flex;align-items:center;gap:10px;padding:4px 2px">
         <div style="flex:1;display:flex;flex-direction:column;gap:6px"><div class="sk" style="width:${w[0]};height:11px"></div><div class="sk" style="width:${w[1]};height:9px"></div></div>
         <div class="sk" style="width:46px;height:11px"></div></div>`).join('')}</div>`;
   }
   const cats = categories();
-  const reclaim = total(cats.filter((c) => !c.info_only).flatMap((c) => c.items));
+  const reclaim = total(allItems().filter((i) => !i.info));
   const rec = allItems().filter((i) => isRec(i) && !i.info);
   const label = isStale() ? `Reclaimable · as of ${ago(S.report.scanned_at)}` : 'Reclaimable';
   const recBtn = rec.length ? `<button class="btn soft" data-a="recommended" style="display:flex;align-items:center;gap:6px">${icon('sparkles', 13)}Clean recommended · ${fmt(total(rec))}</button>` : '';
@@ -213,7 +225,7 @@ function listView() {
 
 function footer() {
   const sel = selected();
-  if (S.busy) return `<div class="foot"><span class="st">Cleaning up…</span></div>`;
+  if (S.busy) return `<div class="foot"><span class="st">${S.emptying ? 'Emptying the Trash…' : 'Cleaning up…'}</span></div>`;
   if (sel.length) {
     return `<div class="foot"><span class="st" style="color:var(--text2)">${sel.length} selected · ${fmt(total(sel))} · <button data-a="confirm" style="color:var(--blue-text);text-decoration:none">Edit</button></span>
       <button class="btn ghost" data-a="clear">Clear</button>
@@ -236,6 +248,18 @@ function footer() {
 
 function trashCard() {
   const free = S.free ?? (S.report && S.report.disk.free) ?? 0;
+  if (S.emptying) {
+    const e = S.emptying, pct = e.size && e.freed > 50e6 ? Math.min(96, Math.max(4, e.freed / e.size * 100)) : 0;
+    const slow = Date.now() - e.at > 20000;
+    // The card is redrawn every second; a negative delay keeps the spinner and stripe from jumping
+    const at = (ms) => `animation-delay:-${(Date.now() - e.at) % ms}ms`;
+    return `<div class="tc fresh emptying" role="status"><div class="tc-top">
+      <span class="tc-badge spin"><i style="${at(900)}"></i>${icon('trash-2', 18)}</span>
+      <div class="tc-txt"><div class="tc-big">Emptying the Trash…</div>
+        <div class="tc-sub">${slow ? 'A big Trash can take a few minutes. You can close this; it keeps going.' : e.size ? `Deleting ${fmt(e.size)} for good.` : 'Deleting everything in it for good.'}</div></div></div>
+    <div class="tc-gain"><div class="tc-bar big">${pct ? `<b class="fill" style="width:${pct.toFixed(1)}%"></b>` : `<b class="slide" style="${at(1400)}"></b>`}</div>
+      <div class="tc-nums"><span>${gb(free).toFixed(0)} GB free now</span><span class="up">${pct ? `${fmt(e.freed)} back so far` : 'Working…'}</span></div></div></div>`;
+  }
   if (S.freedCard) {
     const f = S.freedCard;
     return `<div class="tc done"><div class="tc-top">
@@ -324,9 +348,12 @@ function renderModal() {
   const dirty = items.filter((i) => i.extra && i.extra.dirty);
   const notes = [];
   if (remote.length) notes.push(`${remote.length} worktree${remote.length > 1 ? 's have' : ' has'} commits not on GitHub (the branch stays on this Mac).`);
+  const vols = items.filter((i) => i.kind === 'docker_volume').length, boxes = items.filter((i) => i.kind === 'docker_container').length;
+  if (vols) notes.push(`${vols > 1 ? `${vols} Docker volumes are` : 'A Docker volume is'} selected. Any database in ${vols > 1 ? 'them' : 'it'} is deleted for good.`);
+  if (boxes) notes.push(`Files saved inside ${boxes > 1 ? `the ${boxes} containers` : 'the container'} are deleted for good. Volumes are kept unless you picked them.`);
   if (dirty.length) notes.push(`${dirty.length} worktree${dirty.length > 1 ? 's have' : ' has'} uncommitted changes.`);
   const where = !items.length ? '' : perm.length === 0 ? 'Everything goes to the Trash.'
-    : perm.length === items.length ? 'These are removed for good; they download again when needed.'
+    : perm.length === items.length ? (perm.every((i) => i.recommended || !i.kind.startsWith('docker_')) ? 'These are removed for good; they come back when needed.' : "These are removed for good. This can't be undone.")
     : `Everything goes to the Trash except ${perm.map((i) => esc(shortLabel(i))).join(', ')}, which ${perm.length > 1 ? 'are' : 'is'} removed for good.`;
   const titles = Object.fromEntries(categories().map((c) => [c.id, c.title]));
   const order = categories().map((c) => c.id);
@@ -370,7 +397,10 @@ function showResults(results) {
   const ok = results.filter((r) => r.ok), bad = results.filter((r) => !r.ok);
   const moved = ok.filter((r) => r.trashed).reduce((s, r) => s + (r.size || 0), 0);
   S.trashed += moved;
-  const freedNow = ok.filter((r) => !r.trashed).reduce((s, r) => s + (r.size || 0), 0);
+  // Docker reports what its disk file really gave back, which can be less than what was removed inside it
+  const freedNow = ok.filter((r) => !r.trashed).reduce((s, r) => s + (r.docker ? r.freed || 0 : r.size || 0), 0);
+  const inDocker = ok.filter((r) => r.docker).reduce((s, r) => s + (r.size || 0), 0);
+  const dockerFreed = ok.reduce((s, r) => s + (r.docker ? r.freed || 0 : 0), 0);
   if (moved) {
     S.justCleaned = { bytes: moved, count: ok.filter((r) => r.trashed).length };
     const prev = S.lastCleanup || { bytes: 0, count: 0 };
@@ -380,9 +410,11 @@ function showResults(results) {
   } else if (freedNow) {
     S.freedCard = { freed: freedNow }; S.animate = true;
   }
-  if (bad.length) {
+  const dockerNote = ok.some((r) => r.docker) && (dockerFreed < inDocker / 2 || !(moved || freedNow))
+    ? `<div>Removed ${fmt(inDocker)} inside Docker; ${dockerFreed >= 1e6 ? `your Mac got ${fmt(dockerFreed)} back so far` : "your Mac's free space hasn't changed yet"}. Docker returns space on its own schedule.</div>` : '';
+  if (bad.length || dockerNote) {
     const t = document.getElementById('toast');
-    t.innerHTML = `<div style="color:var(--amber)">${bad.map((r) => `${esc(r.label)}: ${esc(r.error || 'failed')}`).join('<br>')}</div>`;
+    t.innerHTML = `${dockerNote}${bad.length ? `<div style="color:var(--amber)">${bad.map((r) => `${esc(r.label)}: ${esc(r.error || 'failed')}`).join('<br>')}</div>` : ''}`;
     t.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { t.hidden = true; }, 9000);
@@ -445,12 +477,14 @@ document.addEventListener('click', (e) => {
       S.excluded = S.excluded.filter((x) => x !== el.dataset.id);
       send('include', { id: el.dataset.id }); break;
     case 'askEmpty': document.getElementById('toast').hidden = true; S.confirmEmpty = true; break;
-    case 'doEmpty': S.confirmEmpty = false; S.busy = true; send('emptyTrash'); break;
+    case 'doEmpty': S.confirmEmpty = false; S.busy = true; S.freedCard = null;
+      S.emptying = { at: Date.now(), size: trashSize() || 0, freed: 0 }; send('emptyTrash'); break;
     case 'doRemove':
       send('act', { items: S.confirm.filter((i) => S.sel[i.id]).map((i) => ({ id: i.id, kind: i.kind, path: i.path, label: i.label, size: i.size, action: i.action, extra: i.extra })) });
       if (!S.confirm.some((i) => S.sel[i.id])) return;
       S.confirm = null; S.busy = true; break;
     case 'openTrash': send('openTrash'); return;
+    case 'openApp': e.preventDefault(); send('openApp', { name: el.dataset.id }); return;
     case 'openXcode': send('openApp', { name: 'Xcode' }); return;
     case 'softwareUpdate': send('open', { url: 'x-apple.systempreferences:com.apple.Software-Update-Settings.extension' }); return;
     case 'installUpdate': send('installUpdate'); return;

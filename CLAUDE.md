@@ -14,6 +14,8 @@ macOS menu bar app showing free disk space with a color-coded icon, and a popove
 - `web/index.html`, `web/app.js`, `web/style.css`, `web/icons.js` — the popover
 - `backend.py` — `scan`, `act`, `update-check`, `update-apply`; prints JSON
 - `watchers.py` — read-only cleanup scans; `python3 watchers.py` prints a report
+- `docker_engine.py` — Docker scan and removal over the engine's local socket; never starts an engine, never uses force. Only `stat()` files in other apps' Group Containers: listing them is blocked by macOS
+- `docker_engine.py` — Docker scan and removal over the engine's local socket; never starts an engine, never uses force. Only `stat()` files in other apps' Group Containers: listing them is blocked by macOS
 - `updater.py` — update check and apply (every push to `main` is a release)
 - `install.sh` — builds `build/Disk Space.app`, signs it, installs the LaunchAgent; `--preview` builds a side copy
 - `get.sh` — the one-command installer from the README

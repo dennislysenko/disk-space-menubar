@@ -15,6 +15,8 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 
+import docker_engine
+
 HOME = os.path.expanduser('~')
 DERIVED_DATA_DIR = os.path.join(HOME, 'Library/Developer/Xcode/DerivedData')
 ARCHIVES_DIR = os.path.join(HOME, 'Library/Developer/Xcode/Archives')
@@ -81,7 +83,7 @@ DAY = 86400
 class Item:
     """A folder or simulator that looks reclaimable."""
     kind: str            # 'derived_data' | 'archive' | 'simulator' | 'runtime' | 'sim_junk' | 'worktree'
-                         # | 'build_dir' | 'cache' | 'download' | 'export_temp' | 'xcode_asset'
+                         # | 'build_dir' | 'cache' | 'download' | 'export_temp' | 'xcode_asset' | 'docker_*'
     label: str
     path: str
     size: int
@@ -137,6 +139,7 @@ class Report:
     downloads: list
     export_temp: list
     xcode_assets: list   # Items of kind 'xcode_asset' (removed via Xcode, not by the app)
+    docker: list         # Items of kind 'docker_*' (see docker_engine.py)
     temp: TempStatus
     system: SystemStatus
     trash_bytes: object  # int, or None when macOS denies access to ~/.Trash
@@ -709,6 +712,14 @@ def check_xcode_assets(now):
     return sorted(items, key=lambda i: (not i.flagged, -i.size))
 
 
+def check_docker(now):
+    """Docker's reclaimable items if an engine is running, else the size of its data."""
+    try:
+        return [Item(**row) for row in docker_engine.check(now)]
+    except Exception:
+        return []
+
+
 _update_cache = {'checked': 0.0, 'title': ''}
 
 
@@ -795,6 +806,7 @@ def scan():
         downloads=check_downloads(now),
         export_temp=check_export_temp(now),
         xcode_assets=check_xcode_assets(now),
+        docker=check_docker(now),
         temp=check_temp(now),
         system=check_system(now),
         trash_bytes=check_trash(),
@@ -814,7 +826,7 @@ if __name__ == '__main__':
         for i in items:
             print(f'  {gb(i.size):>8}  {"*" if i.flagged else " "} {i.label}  ({i.note})')
     for title, items in (('Runtimes', report.runtimes), ('Xcode export leftovers', report.export_temp),
-                         ('Xcode components', report.xcode_assets)):
+                         ('Xcode components', report.xcode_assets), ('Docker', report.docker)):
         print(f'== {title}')
         for i in items:
             print(f'  {gb(i.size):>8}  {"*" if i.flagged else " "} {i.label}  ({i.note})')

@@ -34,6 +34,7 @@ git clone https://github.com/dennislysenko/disk-space-menubar.git ~/disk-space-m
 - **DerivedData**, Xcode archives and stray build folders
 - **Simulators and runtimes** you haven't used, and leftovers inside the ones you have
 - **Big caches** (SwiftPM, npm, Homebrew, Playwright and the rest)
+- **Docker** build cache, unused images, stopped containers and volumes nobody uses (OrbStack, Docker Desktop, Colima, Rancher Desktop)
 - **Stale git worktrees**, with a warning when one has work that isn't on GitHub
 - **Downloads** you've already unpacked or haven't opened in a long time
 - **A downloaded macOS update** waiting to install, which can hold 15–20 GB that folder sizes don't show
@@ -41,7 +42,7 @@ git clone https://github.com/dennislysenko/disk-space-menubar.git ~/disk-space-m
 
 **Clean recommended** picks the items that are safe to remove and rebuild themselves. You see the full list first and can untick anything, or exclude an item so it's never suggested again.
 
-**Nothing is deleted without you.** Files go to the Trash, so you can put them back. The few things that can't go to the Trash (simulators and runtimes, removed through Xcode's own tools) are named before you confirm. After a cleanup the app reminds you to empty the Trash, since the space only comes back then, and can empty it for you.
+**Nothing is deleted without you.** Files go to the Trash, so you can put them back. The few things that can't go to the Trash (simulators and runtimes, removed through Xcode's own tools, and anything inside Docker) are named before you confirm. After a cleanup the app reminds you to empty the Trash, since the space only comes back then, and can empty it for you.
 
 ## Permissions
 
@@ -67,7 +68,7 @@ Then move `~/Library/LaunchAgents/com.diskspace.menubar.plist` and `~/disk-space
 
 - `app/DiskSpace.swift`: the menu bar item and popover (a web view).
 - `web/`: the popover's HTML, CSS and JavaScript.
-- `backend.py`, `watchers.py`, `updater.py`: scans, cleanup actions and updates, on `/usr/bin/python3` with no dependencies.
+- `backend.py`, `watchers.py`, `docker_engine.py`, `updater.py`: scans, cleanup actions and updates, on `/usr/bin/python3` with no dependencies.
 - `./install.sh` builds `build/Disk Space.app` and installs the login agent. `./install.sh --preview` builds a second copy to try changes without touching the installed one.
 - `./restart_service.sh` restarts it. Logs are in `~/Library/Logs/diskspace-output.log` and `diskspace-error.log`.
 - macOS ties privacy permissions to the app's signature. With the default ad-hoc signature, each rebuild asks again. To keep them, put a code-signing identity from `security find-identity -v -p codesigning` in a `.sign-identity` file next to `install.sh`.
