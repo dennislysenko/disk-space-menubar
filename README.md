@@ -34,7 +34,7 @@ git clone https://github.com/dennislysenko/disk-space-menubar.git ~/disk-space-m
 - **DerivedData**, Xcode archives and stray build folders
 - **Simulators and runtimes** you haven't used, and leftovers inside the ones you have
 - **Big caches** (SwiftPM, npm, Homebrew, Playwright and the rest)
-- **Docker** build cache, unused images, stopped containers and volumes nobody uses (OrbStack, Docker Desktop, Colima, Rancher Desktop)
+- **Docker** build cache, unused images, stopped containers and volumes nobody uses. Tested on OrbStack only so far; Docker Desktop, Colima and Rancher Desktop use the same code but haven't been tried yet
 - **Stale git worktrees**, with a warning when one has work that isn't on GitHub
 - **Downloads** you've already unpacked or haven't opened in a long time
 - **A downloaded macOS update** waiting to install, which can hold 15–20 GB that folder sizes don't show
