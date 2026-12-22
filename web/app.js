@@ -3,7 +3,7 @@
 
 const S = {
   onboarded: true, perms: { fda: false, downloads: false }, externalRoots: false, loginItem: true,
-  skipped: {}, mode: 'fda', free: null, total: null, report: null, scanning: false,
+  skipped: {}, mode: 'folders', free: null, total: null, report: null, scanning: false,
   update: false, busy: false, open: null, sel: {}, confirm: null, confirmEmpty: false, trashed: 0, excluded: [], askExclude: null, lastCleanup: null, justCleaned: null, freedCard: null, trashBytes: undefined,
 };
 const STALE_SECONDS = 60 * 60;
@@ -281,11 +281,11 @@ function onboardingView() {
     <div class="ob-act"><span class="s">${o.done ? 'All set' : o.skipped ? '<span style="color:var(--text3)">Skipped. No problem, we\'ll leave it out.</span>' : ''}</span>
       ${!o.done && !o.skipped ? `<button class="btn ghost" data-a="skip" data-key="${o.key}">Not now</button><button class="btn blue pill" data-a="${o.action}">${o.cta}</button>` : ''}</div></div>`;
   const first = folderMode
-    ? card({ key: 'folders', icon: 'download', tint: '#0a84ff', title: 'Allow folder by folder', done: S.perms.downloads, skipped: S.skipped.folders,
-        desc: `Disk Space will open each folder now, so macOS shows its pop-ups one after another. Click Allow on each and they won't come back. The Trash size still needs the one switch.`,
-        chips: ['Downloads'].concat(S.externalRoots ? ['External drives'] : []), cta: 'Show the pop-ups', action: 'askFolders' })
+    ? card({ key: 'folders', icon: 'download', tint: '#0a84ff', title: 'Let it check Downloads', done: S.perms.downloads, skipped: S.skipped.folders,
+        desc: `macOS asks before an app looks in Downloads${S.externalRoots ? ' or on external drives' : ''}. Disk Space opens ${S.externalRoots ? 'them' : 'it'} now so the pop-up shows once. Click Allow and it won't come back.`,
+        chips: ['Downloads'].concat(S.externalRoots ? ['External drives'] : []), cta: 'Ask now', action: 'askFolders' })
     : card({ key: 'fda', icon: 'hard-drive', tint: '#ff9f0a', title: 'Let it see every folder', done: fda, skipped: S.skipped.fda,
-        desc: `Turn on Full Disk Access once and macOS stops asking about each folder. We'll open the right page in System Settings; flip the switch next to Disk Space.`,
+        desc: `Optional. Full Disk Access also lets Disk Space show how much is in your Trash. macOS makes this a few steps in System Settings and warns you sternly; Disk Space works fine without it.`,
         chips, cta: 'Open Settings', action: 'openFDA' });
   const login = card({ key: 'login', icon: 'power', tint: '#bf5af2', title: 'Start with your Mac', done: S.loginItem, skipped: S.skipped.login,
     desc: 'Keeps your free space up in the menu bar, even after a restart.', cta: 'Turn on', action: 'enableLogin' });
@@ -293,9 +293,9 @@ function onboardingView() {
   return `<div class="ob">
     <div class="ob-head"><div class="ob-logo">${icon('hard-drive', 32)}<span class="spark">${icon('sparkles', 15)}</span></div>
       <h1>Welcome to Disk Space</h1>
-      <p>macOS asks before an app looks in your folders. One switch in System Settings covers all of them, so you only get asked once.</p></div>
+      <p>Two quick questions and you're set. Disk Space only looks at sizes and dates.</p></div>
     <div class="ob-cards">${first}${login}
-      <button class="link" data-a="mode">${folderMode ? 'Use the one switch instead' : 'Rather allow folder by folder?'}</button>
+      <button class="link" data-a="mode">${folderMode ? 'Want the Trash size too? Use Full Disk Access' : 'Back to the simple way'}</button>
       <p class="small">Everything stays on your Mac. Disk Space only looks at sizes and dates, and nothing goes to the Trash unless you say so.</p></div>
     <div class="ob-foot"><button class="btn ${answered ? 'blue' : 'quiet'}" data-a="finish">${answered ? "Let's go" : 'Start scanning'}</button>
       <span class="small">You can change any of this later in System Settings</span></div></div>`;

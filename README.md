@@ -1,62 +1,70 @@
 # Disk Space Menu Bar
 
-At-a-glance disk space monitoring that lives in your macOS menu bar, with progressive color-coded alerts as you approach your limits.
+Your Mac's free space in the menu bar, plus a one-click way to find and clear the junk that fills a developer's disk: old Xcode builds, unused simulators, package caches, stale worktrees and forgotten downloads.
 
-Built for people who are always flirting with a full disk — maybe you bought the smaller drive, maybe Xcode and Docker keep filling your caches, maybe you just have a lot of projects. Either way, you shouldn't have to remember to check.
-
-The icon changes color and shape based on how much space you have left:
-
-- **Green drive** — more than 30 GB free
-- **Yellow drive** — 20-30 GB
-- **Orange warning** — 10-20 GB
-- **Red error** — under 10 GB
-
-It's always there, it refreshes every 60 seconds, and it stays out of your way until it has something worth saying. Click to see the full breakdown.
-
-The menu also lists what you can reclaim (DerivedData, Xcode archives, stray build folders, idle simulators and their leftovers, stale worktrees, big caches, temp & swap, Trash). Tick as many rows as you like (the menu stays open) and use **Move N selected to Trash…** to clean them up in one go; the magnifying glass reveals an item in Finder.
-
-It also shows space that folder sizes miss:
-- **A downloaded macOS update** waiting to install. It can hold 15–20 GB on hidden system volumes until you install it and restart.
-- **Xcode components for other Xcode versions**: old docs and Metal toolchains, with a pointer to Xcode › Settings › Components, since macOS doesn't let apps delete them.
-
-Device-only simulator runtimes (for example, one that only runs iPhone Duo) are labeled as such. A worktree whose branch was never pushed is marked "branch only on this Mac".
-
-### Updates
-
-Every push to `main` is a release. Every 6 hours the app checks GitHub, and when `main` has new commits an **Install Update** item appears. Clicking it lists the changes, then pulls, updates dependencies and restarts. A copy on another branch or with local changes only shows the list.
+Built for people who are always flirting with a full disk. Maybe you bought the smaller drive, maybe Xcode keeps filling your caches, maybe you run a lot of coding agents at once. You shouldn't have to remember to check.
 
 ## Install
 
-Requires **macOS 12+** and **Python 3**.
+```bash
+curl -fsSL https://raw.githubusercontent.com/dennislysenko/disk-space-menubar/main/get.sh | bash
+```
+
+That downloads the source to `~/disk-space-menubar`, builds the app and starts it. It needs macOS 12 or later and Apple's Command Line Tools; if they're missing, the script opens Apple's installer and asks you to run it again afterwards. Nothing else is installed: the app is one small Swift program, and its scans run on the Python that comes with macOS.
+
+Prefer to look before you run? It's the same thing by hand:
 
 ```bash
-git clone https://github.com/dennislysenko/disk-space-menubar.git
-cd disk-space-menubar
-python3 -m venv venv
-venv/bin/pip install -r requirements.txt
-venv/bin/python disk_space.py
+git clone https://github.com/dennislysenko/disk-space-menubar.git ~/disk-space-menubar
+~/disk-space-menubar/install.sh
 ```
 
-### Run on login
+## What you get
+
+**In the menu bar:** a drive icon and your free space, refreshed every minute. The icon is green above 30 GB, yellow at 20–30, orange at 10–20 and red under 10. A `•` appears when 5 GB or more is worth cleaning.
+
+**Click it** for a breakdown of what's taking space and what you can get back:
+
+- **DerivedData**, Xcode archives and stray build folders
+- **Simulators and runtimes** you haven't used, and leftovers inside the ones you have
+- **Big caches** (SwiftPM, npm, Homebrew, Playwright and the rest)
+- **Stale git worktrees**, with a warning when one has work that isn't on GitHub
+- **Downloads** you've already unpacked or haven't opened in a long time
+- **A downloaded macOS update** waiting to install, which can hold 15–20 GB that folder sizes don't show
+- **Xcode components for other Xcode versions**, with a pointer to where Xcode lets you remove them
+
+**Clean recommended** picks the items that are safe to remove and rebuild themselves. You see the full list first and can untick anything, or exclude an item so it's never suggested again.
+
+**Nothing is deleted without you.** Files go to the Trash, so you can put them back. The few things that can't go to the Trash (simulators and runtimes, removed through Xcode's own tools) are named before you confirm. After a cleanup the app reminds you to empty the Trash, since the space only comes back then, and can empty it for you.
+
+## Permissions
+
+The first time it runs, macOS asks whether Disk Space may look in your Downloads folder. Say yes or no; everything else works either way.
+
+It does not need Full Disk Access. If you grant it anyway, the app can also show how much is in your Trash from things you deleted yourself.
+
+Everything stays on your Mac. The app reads sizes and dates, and the only network request is the update check to GitHub.
+
+## Updates
+
+Every push to `main` is a release. Every 6 hours the app checks GitHub, and when there's something new an **Install Update** bar appears. Clicking it pulls the changes and restarts. A copy on another branch or with local changes is left alone.
+
+## Uninstall
 
 ```bash
-./install.sh
+launchctl bootout gui/$(id -u)/com.diskspace.menubar
 ```
 
-This builds `build/Disk Space.app`, a small launcher that runs `disk_space.py`, and installs a LaunchAgent for it. To let the menu show how much is in the Trash, add `build/Disk Space.app` under System Settings › Privacy & Security › Full Disk Access. The permission belongs to that app only, not to Python. With the default ad-hoc signature, rebuilding the app (re-running `install.sh`) needs the permission granted again. To keep it across rebuilds, put a code-signing identity from `security find-identity -v -p codesigning` (for example an Apple Development certificate) in a `.sign-identity` file next to `install.sh`.
+Then move `~/Library/LaunchAgents/com.diskspace.menubar.plist` and `~/disk-space-menubar` to the Trash.
 
-Restart after changes:
+## For developers
 
-```bash
-./restart_service.sh
-```
-
-### Logs
-
-```
-~/Library/Logs/diskspace-output.log
-~/Library/Logs/diskspace-error.log
-```
+- `app/DiskSpace.swift`: the menu bar item and popover (a web view).
+- `web/`: the popover's HTML, CSS and JavaScript.
+- `backend.py`, `watchers.py`, `updater.py`: scans, cleanup actions and updates, on `/usr/bin/python3` with no dependencies.
+- `./install.sh` builds `build/Disk Space.app` and installs the login agent. `./install.sh --preview` builds a second copy to try changes without touching the installed one.
+- `./restart_service.sh` restarts it. Logs are in `~/Library/Logs/diskspace-output.log` and `diskspace-error.log`.
+- macOS ties privacy permissions to the app's signature. With the default ad-hoc signature, each rebuild asks again. To keep them, put a code-signing identity from `security find-identity -v -p codesigning` in a `.sign-identity` file next to `install.sh`.
 
 ## Claude Code skill
 

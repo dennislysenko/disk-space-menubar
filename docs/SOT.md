@@ -1,6 +1,6 @@
 # Source of Truth - Disk Space Menu Bar
 
-**Last Updated:** 2026-11-09
+**Last Updated:** 2026-12-21
 
 Master reference for all features and behavior. Update this file when adding or modifying functionality.
 
@@ -29,18 +29,15 @@ Disk Space Menu Bar is a macOS menu bar app that shows your real free disk space
 | 10-20 GB | Warning | Orange | `exclamationmark.triangle.fill` |
 | < 10 GB | Error | Red | `xmark.circle.fill` |
 
-Icons are rendered using `NSImageSymbolConfiguration.configurationWithHierarchicalColor_` for native color tinting without bitmap hacking.
-
-### Dropdown Menu
+### Popover
 Click the menu bar item to see:
-- **Total:** full APFS container capacity in GB
-- **Used:** space consumed by all volumes, with percentage
-- **Available:** what Finder/System Settings reports — unallocated + purgeable (snapshots, evictable iCloud files, caches)
-- **Unallocated:** strict "right now, no reclaiming needed" free space from the APFS container
-- Separator
-- Cleanup sections (see below), then **Rescan now**
-- Separator
-- Quit button
+- **Free space** (the figure Finder shows), total and used, with a bar and legend of what the cleanup categories take up
+- **Trash card** after a cleanup (see the Trash row below), and a card when a macOS update is staged or a restart would free space
+- **Clean recommended**: selects every item that is safe to remove and rebuilds itself
+- **Categories**, biggest first; open one to tick items or reveal them in Finder
+- **Review sheet** before anything is removed: grouped list with checkboxes, an Exclude link per recommended item (remembered), and a note naming anything that can't go to the Trash
+- Footer: last scan time, Empty Trash, Rescan. Right-click the menu bar item for Rescan and Quit
+- First run shows a setup screen: Downloads access (one macOS pop-up), start at login, and optional Full Disk Access
 
 ### Cleanup Watchers
 Space that builds up while coding agents build apps and run simulators. Scanned by `watchers.py` on a background thread at launch and every 15 minutes (~10 s per scan). The header shows the total reclaimable and when it was last scanned. Each section lists its items with size and reason, and is hidden when empty.
@@ -54,14 +51,14 @@ Space that builds up while coding agents build apps and run simulators. Scanned 
 | Simulator leftovers | Inside each shut-down simulator: app containers left behind by reinstalls (`Library/Caches/com.apple.containermanagerd/Dead`, which the simulator never reaps) plus its log store (`var/db/diagnostics`, `uuidtext`), when they total 500+ MB. The device, its apps and settings are kept | Move those folders to Trash (refused if the device is booted) |
 | Stale worktrees | Git worktrees under `~/dev` repos idle 7+ days, or whose folder is gone | `git worktree remove` (no `--force`; branch kept). Dirty worktrees are reveal-only |
 | Big caches | Any folder in `~/Library/Caches` or `~/.cache`, plus `~/.npm` and the pnpm store, over 1 GB | Move to Trash. macOS-managed caches and the pnpm store are reveal-only |
-| Trash | Shown once the Trash holds 100+ MB: its size, which only comes back when you empty it. Counts toward the `•` badge. Reading `~/.Trash` needs Full Disk Access for `build/Disk Space.app`; without it the row says so | Opens the Trash in Finder |
+| Trash | After a cleanup the card shows what the app moved to the Trash and offers **Empty Trash**; the reminder stays until the Trash is emptied. Reading `~/.Trash` needs Full Disk Access, which is optional: with it the card shows the real size from 50 MB up, without it the card goes by the app's own cleanups and the footer always offers a plain Empty Trash | Empty Trash (asks first), or open it in Finder |
 | Temp & swap | Always shown: `/private/tmp`, `$TMPDIR`, swap used, uptime. Becomes **Reboot recommended** at 15 GB combined, since a reboot clears all three | Info only |
 
 Every removal asks for confirmation (with a "Reveal in Finder" option), and sections with 2+ removable items get a **Clean up all…** entry. Caches are not counted toward "reclaimable" since they're in use and refill.
 
 The menu bar title gets a `•` when 5+ GB is reclaimable and a `↻` when a reboot is recommended.
 
-Thresholds are constants at the top of `watchers.py` (`STALE_*_DAYS`, `KEEP_ARCHIVES_PER_APP`, `MIN_SIM_JUNK_BYTES`, `MIN_CACHE_BYTES`, `REBOOT_RECLAIM_BYTES`, `SCAN_ROOTS`) and `disk_space.py` (`SCAN_INTERVAL_SECONDS`, `CLEANABLE_BADGE_BYTES`).
+Thresholds are constants at the top of `watchers.py` (`STALE_*_DAYS`, `KEEP_ARCHIVES_PER_APP`, `MIN_SIM_JUNK_BYTES`, `MIN_CACHE_BYTES`, `REBOOT_RECLAIM_BYTES`, `SCAN_ROOTS`) and `app/DiskSpace.swift` (scan interval, the 5 GB badge).
 
 ### Disk Space Sources
 - `diskutil apfs list` for `Size (Capacity Ceiling)`, `Capacity In Use By Volumes`, and `Capacity Not Allocated` (the strict container view)
@@ -73,27 +70,31 @@ Thresholds are constants at the top of `watchers.py` (`STALE_*_DAYS`, `KEEP_ARCH
 ## Architecture
 
 ### Tech Stack
-- **Python 3** with `rumps` for menu bar abstraction
-- **PyObjC / AppKit** for SF Symbols and direct status item access
+- **Swift/AppKit** app (`app/DiskSpace.swift`): status item, popover, web view. Built with `swiftc`
+- **HTML/CSS/JS** popover (`web/`)
+- **Python** scans and actions on `/usr/bin/python3`, standard library only (`backend.py`, `watchers.py`, `updater.py`)
 - **LaunchAgent** for auto-start on login and crash recovery
 
 ### Files
 
 | File | Purpose |
 |---|---|
-| `disk_space.py` | Main app: menu, icon, cleanup actions |
+| `app/DiskSpace.swift` | The app: menu bar item, popover, bridge to the page, Trash handling |
+| `web/` | The popover's page |
+| `backend.py` | `scan`, `act`, `update-check`, `update-apply`; prints JSON for the app |
 | `watchers.py` | Read-only cleanup scans; run directly to print a report |
-| `requirements.txt` | Python dependencies (just `rumps`) |
+| `updater.py` | Update check and apply |
+| `requirements.txt` | Empty on purpose; old (rumps) copies need it to exist to update themselves |
 | `com.diskspace.menubar.plist` | LaunchAgent template (filled in by `install.sh`) |
-| `install.sh` | Builds `Disk Space.app` and installs the LaunchAgent |
-| `launcher/main.swift` | The app's launcher: runs the script as a child |
+| `install.sh` | Builds `Disk Space.app` and installs the LaunchAgent (`--preview` builds a side copy) |
+| `get.sh` | One-command installer: clones to `~/disk-space-menubar` and runs `install.sh` |
 | `restart_service.sh` | Service restart helper |
 
 ### Key Implementation Details
-- Dock icon hidden via `LSUIElement` in the bundle info dict
-- SF Symbol icons are set directly on the NSStatusBarButton via `_set_icon_direct()`, bypassing rumps' built-in icon handling which forces 20x20 resize
-- A one-shot 1-second timer (`first_run`) sets the icon after the run loop starts, since `_nsapp` isn't available during `__init__`
-- 60-second refresh timer updates both the title text and the icon
+- Dock icon hidden via `LSUIElement` in the bundle's Info.plist
+- The page and Swift talk through `window.webkit.messageHandlers.ds` and `window.ds.receive`
+- Timers: menu bar title every 60 s, scan every 15 min, update check every 6 h
+- The Trash card does not depend on reading `~/.Trash`; see the Trash row above
 
 ---
 
@@ -103,9 +104,9 @@ Thresholds are constants at the top of `watchers.py` (`STALE_*_DAYS`, `KEEP_ARCH
 ```bash
 ./install.sh
 ```
-Builds `build/Disk Space.app` (gitignored): a Swift launcher (`launcher/main.swift`) that starts `venv/bin/python disk_space.py` as a child process and forwards stop signals to it. The repo path is written into the app's Info.plist (`DSRepoPath`). `com.diskspace.menubar.plist` is a template; `install.sh` fills in the paths and installs it, then restarts the service.
+Builds `build/Disk Space.app` (gitignored) from `app/DiskSpace.swift`. The repo path is written into the app's Info.plist (`DSRepoPath`), and the app loads `web/` and runs `backend.py` from there. `com.diskspace.menubar.plist` is a template; `install.sh` fills in the paths and installs it, then restarts the service.
 
-The app exists so macOS privacy permissions attach to it: a child process is credited to the app that launched it, so Full Disk Access granted to `Disk Space.app` covers the script without granting it to the Homebrew Python. The app is ad-hoc signed, so rebuilding it needs a fresh grant.
+`backend.py` runs as a child of the app, so macOS privacy permissions attach to `Disk Space.app`, not to Python. With the default ad-hoc signature a rebuild needs fresh grants; a `.sign-identity` file keeps them.
 
 ### Restart
 ```bash

@@ -2,7 +2,7 @@
 origin/main has commits that HEAD doesn't contain.
 
 check() only reads (ls-remote, plus a fetch of main when its commit isn't here yet).
-apply() fast-forwards main, refreshes dependencies and restarts the service. It refuses
+apply() fast-forwards main, then restarts the service (rebuilding the app if its sources changed). It refuses
 on any other branch or with local changes, so a developer checkout is never rewritten.
 """
 
@@ -45,28 +45,16 @@ def check():
 
 
 def apply():
-    """Fast-forward to origin/main, refresh dependencies, then restart in the background.
+    """Fast-forward to origin/main, then restart (or rebuild) in the background.
     Returns (ok, message)."""
     before = _git('rev-parse', 'HEAD').stdout.strip()
     r = _git('pull', '--ff-only', 'origin', BRANCH, timeout=180)
     if r.returncode != 0:
         return False, f"git pull failed: {r.stderr.strip()}"
-    venv = os.path.join(REPO, 'venv')
-    pip = os.path.join(venv, 'bin', 'pip')
-    # A Homebrew Python upgrade leaves the venv pointing at a Python that's gone: rebuild it
-    if os.path.isdir(venv) and subprocess.run([os.path.join(venv, 'bin', 'python3'), '-c', ''],
-                                              capture_output=True).returncode != 0:
-        r = subprocess.run(['python3', '-m', 'venv', '--clear', venv], capture_output=True, text=True)
-        if r.returncode != 0:
-            return False, f"rebuilding the Python environment failed: {r.stderr.strip()}"
-    if os.path.exists(pip):
-        r = subprocess.run([pip, 'install', '-q', '-r', os.path.join(REPO, 'requirements.txt')],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            return False, f"pip install failed: {r.stderr.strip()}"
-    # A changed launcher means the .app must be rebuilt (install.sh also restarts)
+    # The app reads web/ and backend.py from this folder, so most updates only need a restart.
+    # The compiled app, the installer or the login agent changing means a rebuild (install.sh also restarts).
     changed = _git('diff', '--name-only', before, 'HEAD').stdout.splitlines()
-    rebuild = any(p.startswith('launcher/') or p in ('install.sh', 'com.diskspace.menubar.plist')
+    rebuild = any(p.startswith('app/') or p in ('install.sh', 'com.diskspace.menubar.plist')
                   for p in changed)
     script = 'install.sh' if rebuild else 'restart_service.sh'
     subprocess.Popen(f"sleep 1 && '{os.path.join(REPO, script)}' >/dev/null 2>&1",

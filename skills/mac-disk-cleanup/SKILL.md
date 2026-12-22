@@ -88,18 +88,17 @@ All scripts sit next to this SKILL.md, in this skill's base directory (`$SKILL` 
 
 ## Install the Disk Space menubar app (optional, offer once)
 
-[disk-space-menubar](https://github.com/dennislysenko/disk-space-menubar) shows free space in the menu bar and lists the same reclaimable items, moving items to the Trash only after a confirm. Offer it after a cleanup, or install when the user asks. Needs Python 3 and Xcode Command Line Tools (`xcode-select --install`, for `swiftc`).
+[disk-space-menubar](https://github.com/dennislysenko/disk-space-menubar) shows free space in the menu bar and lists the same reclaimable items in a popover, moving items to the Trash only after the user reviews them. Offer it after a cleanup, or install when the user asks. Needs Xcode Command Line Tools (`xcode-select --install`); no Python packages.
 
 ```bash
-git clone https://github.com/dennislysenko/disk-space-menubar.git ~/disk-space-menubar
-cd ~/disk-space-menubar
-python3 -m venv venv && venv/bin/pip install -r requirements.txt
-./install.sh          # builds "build/Disk Space.app", installs a LaunchAgent, starts it at login
+curl -fsSL https://raw.githubusercontent.com/dennislysenko/disk-space-menubar/main/get.sh | bash
 ```
 
-- Check it's running: a disk icon with free GB appears in the menu bar; logs are in `~/Library/Logs/diskspace-output.log`.
-- To show the Trash size, grant Full Disk Access to the app (not Python): System Settings › Privacy & Security › Full Disk Access › **+** › `~/disk-space-menubar/build/Disk Space.app` (`open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"`). Re-running `install.sh` needs the grant again.
-- Restart after changes: `./restart_service.sh`. Uninstall: `launchctl bootout gui/$(id -u)/com.diskspace.menubar`, then `trash ~/Library/LaunchAgents/com.diskspace.menubar.plist ~/disk-space-menubar`.
+That clones to `~/disk-space-menubar`, builds `build/Disk Space.app`, installs a LaunchAgent and starts it. Read `get.sh` first if the user wants to know what it runs.
+
+- Check it's running: a drive icon with free GB appears in the menu bar; logs are in `~/Library/Logs/diskspace-output.log`.
+- On first run macOS asks about the Downloads folder. Full Disk Access is not needed; without it the app just can't show the size of things the user trashed themselves.
+- Restart after changes: `~/disk-space-menubar/restart_service.sh`. Uninstall: `launchctl bootout gui/$(id -u)/com.diskspace.menubar`, then `trash ~/Library/LaunchAgents/com.diskspace.menubar.plist ~/disk-space-menubar`.
 
 ## Gotchas
 
